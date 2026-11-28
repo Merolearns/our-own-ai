@@ -12,8 +12,10 @@ name: deploy
 #   DEMO_STAFF_PASSWORD    password for the staff login
 # Optional (demo mode if absent — the app runs with its demo client):
 #   DEEPSEEK_API_KEY, GEMINI_API_KEY
+# Required for nightly backups — the run fails loudly if any is missing
+# (entry 1703: a deploy without them installs a backup cron that can never run):
 #   BACKUP_R2_ENDPOINT, BACKUP_R2_BUCKET, BACKUP_R2_ACCESS_KEY_ID,
-#   BACKUP_R2_SECRET_ACCESS_KEY (nightly backups; see deploy/backup.sh)
+#   BACKUP_R2_SECRET_ACCESS_KEY (see deploy/backup.sh)
 #
 # What it does, in order (each step fails the run loudly on error):
 #   1. SSH setup (same mechanism as SLATE's deploy-workers.yml).
@@ -49,13 +51,21 @@ jobs:
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           DEMO_CUSTOMER_PASSWORD: ${{ secrets.DEMO_CUSTOMER_PASSWORD }}
           DEMO_STAFF_PASSWORD: ${{ secrets.DEMO_STAFF_PASSWORD }}
+          BACKUP_R2_ENDPOINT: ${{ secrets.BACKUP_R2_ENDPOINT }}
+          BACKUP_R2_BUCKET: ${{ secrets.BACKUP_R2_BUCKET }}
+          BACKUP_R2_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          BACKUP_R2_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
         run: |
           missing=""
           [ -n "$VPS_SSH_KEY" ] || missing="$missing VPS_SSH_KEY"
           [ -n "$DEMO_CUSTOMER_PASSWORD" ] || missing="$missing DEMO_CUSTOMER_PASSWORD"
           [ -n "$DEMO_STAFF_PASSWORD" ] || missing="$missing DEMO_STAFF_PASSWORD"
+          [ -n "$BACKUP_R2_ENDPOINT" ] || missing="$missing BACKUP_R2_ENDPOINT"
+          [ -n "$BACKUP_R2_BUCKET" ] || missing="$missing BACKUP_R2_BUCKET"
+          [ -n "$BACKUP_R2_ACCESS_KEY_ID" ] || missing="$missing BACKUP_R2_ACCESS_KEY_ID"
+          [ -n "$BACKUP_R2_SECRET_ACCESS_KEY" ] || missing="$missing BACKUP_R2_SECRET_ACCESS_KEY"
           if [ -n "$missing" ]; then
-            echo "::error::Missing required repo secrets:$missing — set them in the repo settings, then re-run. The deploy refuses to start without logins."
+            echo "::error::Missing required repo secrets:$missing — set them in the repo settings, then re-run. The deploy refuses to start without them (logins + nightly-backup secrets)."
             exit 1
           fi
           echo "required secrets present (values never printed)"
