@@ -17,9 +17,14 @@ prompt or config change ships until the golden set is green.
    `scoopy.40.160.149.104.nip.io` once the Caddy block lands (same
    container as Parcelco — host routing, not a second deploy). Facts in
    `data/scoopy/`; Google OAuth sign-in is a parent step after deploy.
-3. **Sales machine** (data ready, agent to come) — lead qualification for
-   Merolearns Studio. Shows demo sites, books intro calls. Facts in
-   `data/sales/`. Business identity only, never a personal name or address.
+3. **Merolearns Studio sales** (built, demo) — lead qualification for
+   the web-design studio. Anonymous chat at
+   `sales.40.160.149.104.nip.io` (same container, host routing): shows
+   free concept demo sites, captures and scores leads for the staff
+   queue, links the 15-minute intro call (never books or quotes a fixed
+   price itself). Facts in `data/sales/`. Business identity only, never
+   a personal name or address; A10 rate limiting guards the public
+   endpoint.
 
 ## What the Parcelco demo proves
 
@@ -60,6 +65,8 @@ file. See `.env.example` for names.
 
 ```bash
 .venv/bin/python -m tools.eval_run --agent parcelco   # exit 0 = gate passed
+.venv/bin/python -m tools.eval_run --agent scoopy --config config/scoopy.json
+.venv/bin/python -m tools.eval_run --agent sales --config config/sales.json
 .venv/bin/python -m pytest -q                          # full suite
 ```
 
@@ -75,8 +82,9 @@ Details: `docs/evals.md`.
   staff approval queue.
 - `rag.py` — BGE-M3 embeddings + FTS5 BM25 fused with RRF, reranked,
   numbered citations built in code.
-- `tools/` — in-process tool registry (MCP-shaped schemas) and the Parcelco
-  tools. Refund rules are enforced in code, never by the model.
+- `tools/` — in-process tool registry (MCP-shaped schemas) and the Parcelco,
+  Scoopy, and Sales tools. Refund rules are enforced in code, never by the
+  model.
 - `guardrails.py` — six layers: input scan, hardened prompt + data
   delimiters, output validation, cross-model judge, server-side policy.
 - `router.py`, `cache.py`, `llm.py` — deterministic provider routing,
@@ -94,5 +102,7 @@ Details: `docs/evals.md`.
 
 ## Status
 
-Engine + Parcelco agent built and verified (297 tests green, 25/25 eval
-cases, live smoke test 21/21). Deployment is the next step.
+Engine + all three agents built and verified locally (381 tests green
+with zero skips, 25/25 eval cases per agent). Parcelco is live; Scoopy
+and Sales deploy through the same container (see `deploy/CHECKLIST.md`
+§4b/§4c).

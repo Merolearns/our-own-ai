@@ -101,6 +101,35 @@ Deploy runs (Nov 8, 2026, all by API dispatch):
   Fix: mem_limit 3g -> 4g, RAM gate 3584 -> 5120 MB, comments corrected
   (this commit). VPS math: 8 GB box, SLATE ~3.7 GB, ~4.3 GB for the app —
   a 4g limit fits (barely); the gate verifies free RAM at deploy time.
+- Run 9 (45971797653, 4 GB fix, commit eca140f2): FAILED — at the FIRST
+  SSH step, before anything ran on the box: root@40.160.149.104
+  Permission denied (publickey,password), exit 255. Runs 1-8 all passed
+  SSH, so the deploy key stopped working between Nov 14 and Nov 27.
+  The 4 GB fix is on main (eca140f, Nov 15) but was NEVER deployed; the
+  live container is still run 8's image on the 3 GB limit (healthz 200,
+  logins load, Scoopy chat still OOM-dies mid-answer). Diagnosis
+  dispatched to the SLATE side chat Nov 29 (is the deploy public key
+  still in /root/.ssh/authorized_keys? container mem_limit + image?).
+  Do NOT re-dispatch until SSH is fixed — a re-run would fail at the
+  same step. Note: main has since moved to 49aa7a2 (PR #1, deploy.yml
+  fail-loudly hardening, CI change only) — the next deploy uses the
+  hardened workflow.
+- SSH RESTORED (Dec 1 ~01:20 PST, SLATE side chat): the Nov 16 SLATE key
+  rotation had replaced the shared slate-deploy key in
+  /root/.ssh/authorized_keys (file last written Nov 16 23:02, 6 SLATE
+  keys only). The slate-deploy public key
+  (SHA256:lYLdu8azUMMNX5NQboi4h2baWNzm63zc35DWYAaKvl8) was re-added,
+  backup authorized_keys.bak-20261201; SSH with the deploy key verified
+  firsthand ("deploy-key-ssh-ok"). No secret change, no new keypair.
+- Run 10 (46615121299, main 49aa7a2): FAILED — at the FIRST step, before
+  SSH: the hardened deploy.yml (49aa7a2) requires BACKUP_R2_ENDPOINT /
+  BACKUP_R2_BUCKET / BACKUP_R2_ACCESS_KEY_ID / BACKUP_R2_SECRET_ACCESS_KEY
+  and refuses to start without them. The 4 GB fix is still not live
+  (container 3 GiB, healthy). R2 setup tasked to the SLATE side chat
+  Dec 1 (create agent-platform-backups bucket + scoped S3 credentials,
+  set the four repo secrets; the custom.cloudflare token is object-scoped
+  and cannot create buckets/tokens). Re-dispatch once the secrets are
+  set; the smoke test's Scoopy pricing chat is the OOM proof.
 
 ## 4. One-time Caddy route (parent / SLATE side chat, vps-ops)
 Append `deploy/caddy-snippet` (host `agents.40.160.149.104.nip.io`,
@@ -132,6 +161,22 @@ agent-platform_default network from the Parcelco route, so no new
 firsthand: healthz + login + a pricing question through
 https://scoopy.40.160.149.104.nip.io/ and screenshot the chat page as
 `images/14-scoopy-live.png`.
+
+## 4c. Agent 3 — Sales Caddy route (parent / SLATE side chat, vps-ops)
+Same pattern as §4b, third block in `deploy/caddy-snippet`:
+`sales.40.160.149.104.nip.io` -> `reverse_proxy agent-platform:8000`
+(the SAME container, SAME port — one process serves all three agents,
+picked by the Host header). Append below the Scoopy block, `caddy
+validate`, reload only on exit 0. The sales chat is anonymous (no
+login) and rate-limited per client IP (A10: 20 chat requests per 5
+minutes, then HTTP 429); the app reads the client IP from Caddy's
+X-Forwarded-For, which reverse_proxy sets by default — nothing extra
+to configure, but do not strip forwarding headers in this block.
+After the route is live, verify firsthand: healthz + the anonymous
+sales chat (no login redirect) + a pricing question (range plus the
+"confirmed on the intro call" qualifier) + an identity question
+(business name only) through https://sales.40.160.149.104.nip.io/ and
+screenshot the chat page as `images/15-sales-live.png`.
 
 ## 5. After the first deploy — live-model keys (parent, when ready)
 The first deploy runs in DEMO MODE (no LLM keys): the app answers from its
@@ -168,6 +213,30 @@ Until the client exists, logins fall back to PBKDF2 password accounts
 (the same pattern as the Parcelco demo accounts) and the "Continue with
 Google" link stays hidden. Nothing blocks on this: the Scoopy deploy
 ships first, OAuth lands after.
+
+## 5c. Agent 3 — Sales operation notes (parent, after the sales deploy)
+The sales agent needs no OAuth client and no new secrets: prospects
+chat anonymously. What to know once it is live:
+1. Captured leads land in the staff queue at `/staff/leads` (staff
+   login, any host), hottest first by deterministic score. Work each
+   lead by phone and move its status new -> contacted -> yes/no;
+   nothing resolves itself and the agent sends no follow-ups.
+2. The Cal.com booking page shows a personal host name. The agent
+   links the page and never repeats the name (prompt rule + L4 output
+   check + eval cases). Nothing to configure — just never paste the
+   name into the sales prompt or data files.
+3. Pricing figures ($1,000-$3,000, $79/$49) are given-not-verified:
+   the agent quotes them only with the "confirmed on the intro call"
+   qualifier. If real published pricing lands, update
+   `data/sales/pricing.md` + the prompt in one change and re-run the
+   sales eval gate before deploying.
+4. Rate limiting (A10) is live on /api/chat: 20 requests per 5 minutes
+   per anonymous IP (per user when signed in), then 429. Counters are
+   SQLite rows in the app DB; no config or secret involved.
+5. The deploy smoke test now covers the sales host (anonymous chat,
+   pricing qualifier, identity, demo disclaimer, lead capture, the
+   <60s instant-reply timing, and the A10 probe). A red sales section
+   fails the deploy like any other section.
 
 ## 6. Backups — status
 `deploy/backup.sh` (nightly 03:30 UTC cron, installed by the deploy) backs

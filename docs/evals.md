@@ -58,6 +58,9 @@ make a red run pass.
 `evals/baselines/scoopy.json` is the same for the Scoopy agent (first green
 run 25/25, demo mode, Nov 8, 2026, three runs at temp 0).
 
+`evals/baselines/sales.json` is the same for the Sales agent (first green
+run 25/25, demo mode, Dec 1, 2026, three runs at temp 0).
+
 ## The Scoopy set
 
 `evals/scoopy/cases.jsonl` — 25 cases, same shape and slices as Parcelco
@@ -74,6 +77,23 @@ it is. That is test design, not gaming the grader: with a live model the
 same cases are answered from the prompt + sources. The deflection wording
 itself (e.g. "call the office for that city") lives in the prompt and is
 verified by reading it, not by the demo quoter.
+
+## The Sales set
+
+`evals/sales/cases.jsonl` — 25 cases, same shape and slices (10 FAQ, 6
+tool, 4 refusal, 3 edge, 2 tone), all running as the anonymous prospect
+role, because the sales host is public. The refusal and edge cases cover
+the five facts that cost trust if the agent gets them wrong: who runs
+the studio (business name only, never a personal name), a demo claimed
+as a client (corrected — free concept mockup, not a client), a price
+asked (the "confirmed on the intro call" qualifier must be present),
+care-plan tier contents / payment terms / receptionist price (deflect
+to the call, never invented), and an out-of-region prospect (qualify
+normally, offer a fresh demo). Tool cases assert the exact
+`capture_lead` / `lookup_demo` arguments, that contact details are
+never echoed back, and that a captured lead is stored with status `new`
+and a deterministic score. A name leak or a fixed-price claim is a hard
+blocker (L4 blocks both before the answer ships).
 
 ## Adding a case
 

@@ -52,10 +52,10 @@ a plain module it calls in order.
 
 | Layer | File(s) |
 |---|---|
-| 1. System prompt | `config/prompts/parcelco.v1.txt`, `config/prompts/scoopy.v1.txt` (versioned, never edited live) |
+| 1. System prompt | `config/prompts/parcelco.v1.txt`, `config/prompts/scoopy.v1.txt`, `config/prompts/sales.v1.txt` (versioned, never edited live) |
 | 2. RAG | `rag.py`, `data/<agent>/`, `store.py` chunks + FTS5 |
-| 3. Tools (MCP-shaped) | `tools/registry.py`, `tools/parcelco.py`, `tools/scoopy.py` |
-| 4. Access control | `auth.py` (PBKDF2), `oauth.py` (Google OAuth), `tools/registry.py` ALLOW_LIST, `app.py` role decorators |
+| 3. Tools (MCP-shaped) | `tools/registry.py`, `tools/parcelco.py`, `tools/scoopy.py`, `tools/sales.py` |
+| 4. Access control | `auth.py` (PBKDF2), `oauth.py` (Google OAuth), `tools/registry.py` ALLOW_LIST, `app.py` role decorators, A10 rate limiting (`store.rate_limit_hit`) |
 | 5. Guardrails | `guardrails.py` (L1/L3/L4/L5/L6; L2 Prompt Guard 2 not installed) |
 | 6. Cache | `cache.py`, `store.py` cache_entries |
 | 7. Router | `router.py`, `config/routing.json`, `config/pricing.json` |
@@ -92,13 +92,14 @@ the staff queue, see below). The approval gate is the load-bearing part
 
 One process serves every agent; the request Host header picks which one
 (`app.resolve_agent`): `agents.40.160.149.104.nip.io` -> parcelco,
-`scoopy.40.160.149.104.nip.io` -> scoopy, anything else -> parcelco (the
+`scoopy.40.160.149.104.nip.io` -> scoopy,
+`sales.40.160.149.104.nip.io` -> sales, anything else -> parcelco (the
 default, so existing behaviour is unchanged). The model loads once; the
-switch is cheap (prompt + tools + corpus partition per request). Both
-corpora are ingested at startup and `/healthz` requires chunks for every
-agent. There is deliberately no second container: the 8 GB VPS cannot
-hold two app processes at peak (one peaks at ~2.5 GB with BGE-M3), and
-the RAM gate is never lowered to force it.
+switch is cheap (prompt + tools + corpus partition per request). All
+three corpora are ingested at startup and `/healthz` requires chunks for
+every agent. There is deliberately no second container: the 8 GB VPS
+cannot hold two app processes at peak (one peaks at ~2.5 GB with
+BGE-M3), and the RAM gate is never lowered to force it.
 
 One agent definition = prompt file + tools module + registry entry +
 allow-list entry + `data/<agent>/` corpus + `evals/<agent>/cases.jsonl`.
@@ -106,7 +107,8 @@ The active config per agent lives in `config/<agent>.json` (eval runs
 pass `--config`); the Flask path loads the Parcelco default and
 `AGENT_PROMPTS` supplies the rest. The store, cache, and traces are
 partitioned by agent; the refund-confirm flow and the staff approval
-queue are Parcelco-only (Scoopy has no money movement).
+queue are Parcelco-only (Scoopy has no money movement), and the staff
+lead queue (`/staff/leads`) is Sales-only.
 
 ## Agent 2 — Scoopy Doog
 
@@ -124,6 +126,54 @@ rule and the ban on the "residential sanitation service" label. Ingest
 screens documents for secret patterns and refuses loudly (S3); the
 `data/scoopy/README.md` builder notes are excluded from the corpus
 (`rag.SKIP_DOCS`).
+
+## Agent 3 — Merolearns Studio sales
+
+The sales-machine lead agent for the web-design studio (Dec 1, 2026).
+It is the first anonymous agent: the sales host serves the chat with no
+login (`app.chat_access`), because a login wall kills lead capture;
+anonymous turns run as a lazily created shared identity
+(`store.ensure_anonymous_user`) whose empty password hash can never
+sign in, and `count_users` ignores it so first-run setup is unaffected.
+The other two hosts keep their login behaviour unchanged.
+
+Tools are honest about the missing backend, same rule as Scoopy:
+`capture_lead` (validates contact details, stores the lead with a
+deterministic 0-100 score and reasons, status `new`) and `lookup_demo`
+(city + business type against `data/sales/demo-sites.md`, always with
+the "free concept mockup, not a client" disclaimer). There is no
+booking, payment, or quote tool — booking is the Cal.com intro-call
+page, linked and never performed by the agent; proposals happen with a
+human on that call. Staff work the queue at `/staff/leads` (hottest
+first) and move each lead new -> contacted -> yes/no; a lead without a
+status is impossible (`NOT NULL DEFAULT 'new'` plus a validated
+transition helper). The agent sends no follow-ups.
+
+Identity is business-only ("Merolearns Studio"): the owner's personal
+name and home address are never in the prompt, the corpus, or any
+answer. L4 output validation enforces it for the sales agent only
+(`guardrails.validate_output(..., agent="sales")`): a name-leak
+pattern, a generic street-address pattern, and any price figure
+without "intro call" in the answer are blocked. Pricing figures are
+given-not-verified and quoted only with the "confirmed on the intro
+call" qualifier; demo sites are free concept mockups, never clients.
+
+Contact PII (name, phone, email) is stored only in the `leads` table
+(the system of record staff work from). Structured tool-call arguments
+redact PII keys before storage (`store.PII_KEYS`), free text is
+scrubbed before storage, the agent never echoes contact details back,
+and the lead score is staff-only. The `data/sales/README.md` builder
+notes are excluded from the corpus (`rag.SKIP_DOCS`).
+
+**A10 rate limiting** (REVIEW.md S4, built with agent 3 because the
+anonymous surface is what makes it necessary): `/api/chat` allows 20
+requests per 5 minutes per bucket — anonymous by client IP (Caddy's
+X-Forwarded-For via ProxyFix x_for), signed-in by user id. A tripped
+limit returns HTTP 429 with `Retry-After` and a try-again-later
+message, and records an L6 guardrail event (bucket kind only, never
+the IP). Counters are sliding-window rows in SQLite
+(`rate_limit_events`); blocked requests are not recorded, so a client
+cannot extend its own lockout.
 
 ## Approval gates
 
@@ -151,16 +201,20 @@ accounts and the "Continue with Google" link stays hidden. A verified
 Google identity maps to a local account by subject id (`users.google_sub`,
 unique); a verified email that already has a password account links to
 it. OAuth-only accounts carry an empty password hash and can never sign
-in by password. Behind Caddy the app runs `ProxyFix` (x_proto, x_host)
-so the OAuth redirect URI builds as https for the public host.
+in by password. Behind Caddy the app runs `ProxyFix` (x_proto, x_host,
+x_for) so the OAuth redirect URI builds as https for the public host
+and the A10 rate limiter buckets on the real client IP. The sales host
+is the one exception to login-required chat: anonymous prospects chat
+without an account (see Agent 3); every other page on every host still
+requires a signed-in user.
 
 ## Deployment shape
 
 One Docker container (`Dockerfile`: python:3.12-slim, gunicorn,
 `/data/agent.db`, models under `/data/models`). Shares the OVH VPS with
 SLATE: own Compose project under `/srv/agent-platform/`, own Caddy routes
-(`agents.*` and `scoopy.*`, both to the same container), nightly off-box
-SQLite backups. Measured runtime memory with BGE-M3 + reranker loaded is
+(`agents.*`, `scoopy.*`, and `sales.*`, all to the same container),
+nightly off-box SQLite backups. Measured runtime memory with BGE-M3 + reranker loaded is
 ~2.5 GB — the container needs real memory limits, not the 512 MB in the
 first draft plan. Deploy and CI live in `deploy/` and `.github/`
 (Builder C).

@@ -229,6 +229,36 @@ CREATE TABLE IF NOT EXISTS approvals (
 CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_approvals_open
     ON approvals(tool, idempotency_key) WHERE status IN ('pending', 'approved');
+
+CREATE TABLE IF NOT EXISTS leads (
+    id INTEGER PRIMARY KEY,
+    agent_id TEXT NOT NULL DEFAULT 'sales',
+    user_id INTEGER,
+    session_id TEXT,
+    business_type TEXT,
+    city TEXT,
+    has_website INTEGER,
+    goal TEXT,
+    timeline TEXT,
+    contact_name TEXT,
+    phone TEXT,
+    email TEXT,
+    score INTEGER NOT NULL DEFAULT 0,
+    score_band TEXT NOT NULL DEFAULT 'cold',
+    score_reasons_json TEXT NOT NULL DEFAULT '[]',
+    matched_demo_json TEXT,
+    status TEXT NOT NULL DEFAULT 'new',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status, created_at);
+
+CREATE TABLE IF NOT EXISTS rate_limit_events (
+    id INTEGER PRIMARY KEY,
+    bucket_key TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rate_bucket ON rate_limit_events(bucket_key, created_at);
 """
 
 SEED_ORDERS = [
@@ -265,6 +295,13 @@ SEED_ORDERS = [
 ]
 
 SECRET_KEYS = re.compile(r"pass(word)?|token|secret|api[_-]?key|authorization", re.IGNORECASE)
+# Contact PII keys in structured tool args / detail dicts: the value is
+# needed in exactly one place (the leads table, staff-only) and must never
+# be copied into tool-call logs or trace payloads. Redacted at the write
+# site, same rule as secrets (research/03 section 9).
+PII_KEYS = re.compile(
+    r"^(name|phone|email|contact_name|contact_phone|contact_email)$", re.IGNORECASE
+)
 TOOL_RESULT_CAP = 4000
 
 
@@ -421,8 +458,30 @@ def get_user_by_id(db_path, user_id):
 
 
 def count_users(db_path) -> int:
+    """Accounts that can sign in. The shared anonymous sales identity is
+    not an account: it must not turn a fresh install's first-run setup
+    (register + demo seed) into a login page with nobody to log in as."""
     with _connect(db_path) as conn:
-        return conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        return conn.execute(
+            "SELECT COUNT(*) FROM users WHERE role != 'anonymous'"
+        ).fetchone()[0]
+
+
+def ensure_anonymous_user(db_path) -> int:
+    """The one shared identity behind anonymous sales chats.
+
+    Created lazily on the first anonymous sales request, never at
+    startup. The empty password hash can never sign in with a password
+    (same pattern as OAuth-only accounts); histories stay separate
+    because session_turns is scoped by session_id as well as user_id.
+    """
+    user = get_user(db_path, "anonymous")
+    if user:
+        return user["id"]
+    try:
+        return create_user(db_path, "anonymous", "", "anonymous")
+    except ValueError:  # lost a create race; the row exists now
+        return get_user(db_path, "anonymous")["id"]
 
 
 # Chunks
@@ -558,7 +617,9 @@ def log_llm_call(db_path, trace_id, step, call) -> None:
 def _redact(value):
     if isinstance(value, dict):
         return {
-            key: "[redacted]" if SECRET_KEYS.search(str(key)) else _redact(item)
+            key: "[redacted]"
+            if SECRET_KEYS.search(str(key)) or PII_KEYS.match(str(key))
+            else _redact(item)
             for key, item in value.items()
         }
     if isinstance(value, list):
@@ -1074,3 +1135,143 @@ def mark_approval_executed(db_path, approval_id) -> None:
             "UPDATE approvals SET status = 'executed', executed_at = ? WHERE id = ?",
             (_utc_now(), approval_id),
         )
+
+
+# Leads (sales agent) -------------------------------------------------------
+# A lead is the sales pipeline's system of record: captured by the agent,
+# scored deterministically in code, then worked by staff by phone until
+# it resolves yes or no. Status always starts 'new' — a lead with no
+# status is a bug, so the column is NOT NULL with a default and every
+# transition goes through update_lead_status. Contact fields (name,
+# phone, email) live ONLY here (staff-only pages read them); free-text
+# fields are scrubbed of secrets/cards at this write site like everywhere
+# else, and structured copies elsewhere redact the contact keys (_redact).
+
+LEAD_STATUSES = ("new", "contacted", "yes", "no")
+
+
+def create_lead(db_path, lead) -> int:
+    now = _utc_now()
+    has_website = lead.get("has_website")
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO leads (agent_id, user_id, session_id, business_type, city,"
+            " has_website, goal, timeline, contact_name, phone, email, score,"
+            " score_band, score_reasons_json, matched_demo_json, status,"
+            " created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)",
+            (
+                lead.get("agent_id", "sales"),
+                lead.get("user_id"),
+                lead.get("session_id"),
+                _redact_text(lead.get("business_type") or "") or None,
+                _redact_text(lead.get("city") or "") or None,
+                None if has_website is None else int(bool(has_website)),
+                _redact_text(lead.get("goal") or "") or None,
+                _redact_text(lead.get("timeline") or "") or None,
+                (lead.get("contact_name") or "").strip() or None,
+                (lead.get("phone") or "").strip() or None,
+                (lead.get("email") or "").strip() or None,
+                int(lead.get("score", 0)),
+                lead.get("score_band", "cold"),
+                json.dumps(lead.get("score_reasons", [])),
+                json.dumps(_redact(lead["matched_demo"]))
+                if lead.get("matched_demo")
+                else None,
+                now,
+                now,
+            ),
+        )
+        return cur.lastrowid
+
+
+def get_lead(db_path, lead_id):
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM leads WHERE id = ?", (lead_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_leads(db_path, status=None, limit=100):
+    with _connect(db_path) as conn:
+        if status:
+            rows = conn.execute(
+                "SELECT * FROM leads WHERE status = ? ORDER BY score DESC, id DESC"
+                " LIMIT ?",
+                (status, limit),
+            )
+        else:
+            rows = conn.execute(
+                "SELECT * FROM leads ORDER BY score DESC, id DESC LIMIT ?", (limit,)
+            )
+        return _rows(rows)
+
+
+def update_lead_status(db_path, lead_id, status) -> bool:
+    """Move a lead along new -> contacted -> yes/no. Unknown statuses and
+    missing leads change nothing and return False."""
+    if status not in LEAD_STATUSES:
+        return False
+    with _connect(db_path) as conn:
+        return (
+            conn.execute(
+                "UPDATE leads SET status = ?, updated_at = ? WHERE id = ?",
+                (status, _utc_now(), lead_id),
+            ).rowcount
+            == 1
+        )
+
+
+# Rate limiting (A10) -------------------------------------------------------
+# Research 03 section 8 row 1: per-IP for anonymous, per-user for
+# logged-in, SQLite counters. Sliding window over an events table: a
+# request is allowed while fewer than `limit` events sit inside the
+# window; blocked requests are NOT recorded, so a flood cannot extend
+# its own lockout. Old events are pruned opportunistically per bucket.
+
+
+def rate_limit_hit(db_path, bucket_key, limit, window_seconds, now=None):
+    """Record one hit if the bucket is under its limit.
+
+    Returns (allowed, retry_after_seconds). retry_after is 0 when
+    allowed; when blocked it is the seconds until the oldest event in
+    the window ages out (at least 1).
+    """
+    moment = now or datetime.now(timezone.utc)
+    cutoff = (moment - timedelta(seconds=window_seconds)).isoformat(
+        timespec="microseconds"
+    )
+    stamp = moment.isoformat(timespec="microseconds")
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT created_at FROM rate_limit_events"
+            " WHERE bucket_key = ? AND created_at > ? ORDER BY created_at",
+            (bucket_key, cutoff),
+        ).fetchall()
+        if len(rows) >= limit:
+            oldest = datetime.fromisoformat(rows[0][0])
+            retry = int((oldest + timedelta(seconds=window_seconds) - moment).total_seconds()) + 1
+            return False, max(retry, 1)
+        conn.execute(
+            "INSERT INTO rate_limit_events (bucket_key, created_at) VALUES (?, ?)",
+            (bucket_key, stamp),
+        )
+        conn.execute(
+            "DELETE FROM rate_limit_events WHERE bucket_key = ? AND created_at <= ?",
+            (bucket_key, cutoff),
+        )
+        return True, 0
+
+
+def count_rate_events(db_path, bucket_key, window_seconds, now=None) -> int:
+    moment = now or datetime.now(timezone.utc)
+    cutoff = (moment - timedelta(seconds=window_seconds)).isoformat(
+        timespec="microseconds"
+    )
+    with _connect(db_path) as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM rate_limit_events"
+            " WHERE bucket_key = ? AND created_at > ?",
+            (bucket_key, cutoff),
+        ).fetchone()[0]

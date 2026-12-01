@@ -7,11 +7,11 @@ import time
 from jsonschema import Draft202012Validator
 
 import store
-from tools import parcelco, scoopy
+from tools import parcelco, sales, scoopy
 
 log = logging.getLogger(__name__)
 
-REGISTRY = {"parcelco": parcelco.TOOLS, "scoopy": scoopy.TOOLS}
+REGISTRY = {"parcelco": parcelco.TOOLS, "scoopy": scoopy.TOOLS, "sales": sales.TOOLS}
 
 # Who may call what. A tool missing here does not exist for that role. Staff rule
 # on refund proposals in the approval queue; they never call issue_refund.
@@ -28,6 +28,17 @@ ALLOW_LIST = {
         "customer": {"open_ticket", "check_service_area"},
         "staff": {"open_ticket", "check_service_area"},
         "admin": {"open_ticket", "check_service_area"},
+    },
+    # Sales is the public, anonymous endpoint: strangers qualify
+    # themselves and look up demos. There is no booking, payment, or
+    # quote tool for any role — the agent links the Cal.com page and
+    # staff work the lead queue by phone. Signed-in roles see the same
+    # two tools; the lead queue itself is staff-only (app.py).
+    "sales": {
+        "anonymous": {"capture_lead", "lookup_demo"},
+        "customer": {"capture_lead", "lookup_demo"},
+        "staff": {"capture_lead", "lookup_demo"},
+        "admin": {"capture_lead", "lookup_demo"},
     },
 }
 

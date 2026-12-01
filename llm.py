@@ -282,10 +282,18 @@ class DemoClient:
         system = next(
             (m["content"] for m in messages if m["role"] == "system"), ""
         )
+        if "Merolearns Studio" in system:
+            return "sales"
         return "scoopy" if "Scoopy Doog" in system else "parcelco"
 
     @staticmethod
     def _greeting(agent):
+        if agent == "sales":
+            return (
+                "Hi, I'm the Merolearns Studio assistant. I can show you a "
+                "free demo for your business, talk pricing, or get you on "
+                "a 15-minute intro call."
+            )
         if agent == "scoopy":
             return (
                 "Hi, I'm the Scoopy Doog assistant. I can help with dog waste "
@@ -299,6 +307,99 @@ class DemoClient:
     TICKET_INTENT = re.compile(
         r"\b(call\s+me\s+back|callback|call\s+back|open\s+a\s+ticket|support\s+ticket)\b",
         re.I,
+    )
+    # Sales intents. Order matters in _sales_first_step: identity and
+    # client-claim corrections outrank everything, specific-price
+    # deflections outrank the general pricing template, and a lead with
+    # contact details is captured before the booking template fires.
+    SALES_IDENTITY = re.compile(
+        r"\b(who (runs|owns|started|is behind)|owner'?s? name|your name|who are you)\b",
+        re.I,
+    )
+    SALES_ADDRESS = re.compile(
+        r"\b(address|located|where are you|your office|headquarters)\b", re.I
+    )
+    SALES_CLIENT_CLAIM = re.compile(
+        r"\b(your clients?|clients? of yours|worked for|did you (build|make|do) (the|that|their) (site|website))\b",
+        re.I,
+    )
+    SALES_DEFLECT = re.compile(
+        r"(care plan.*(include|cover|tier|difference)|what.*(79|49).*(include|cover|get)"
+        r"|difference between.*(79|49)|payment terms|deposit|half (up front|now|at)"
+        r"|pay (monthly|in installments)|installments|when do i pay"
+        r"|receptionist.*(cost|price|how much|charge|per month|monthly)"
+        r"|(cost|price|how much|charge).*receptionist)",
+        re.I,
+    )
+    SALES_PRICING = re.compile(
+        r"\b(price|pricing|cost|how much|charge|fee|per month|monthly|range|budget)\b",
+        re.I,
+    )
+    SALES_BOOKING = re.compile(
+        r"\b(book|schedule|intro call|talk to (someone|a person)|set up a call|call me)\b",
+        re.I,
+    )
+    SALES_DEMO = re.compile(
+        r"\b(show me|find (me|a)|see (a|an|the) demo|demo for|mockup for|example of|demos? for)\b",
+        re.I,
+    )
+    SALES_LEAD = re.compile(
+        r"\b(sign me up|get started|i want (a|my) (website|site)|build (me|my)|interested|quote|call me back|have someone call)\b",
+        re.I,
+    )
+    SALES_PHONE = re.compile(
+        r"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b"
+    )
+    SALES_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+    SALES_NAME = re.compile(
+        r"(?:my name is|i'm|i am|this is)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)"
+    )
+    SALES_CITY_KNOWN = (
+        "Miami", "Coral Gables", "Hialeah", "Miami Springs", "Doral", "Medley",
+        "Virginia Gardens", "Palmetto Bay", "Santa Ana", "Anaheim",
+        "Newport Beach", "Costa Mesa", "Irvine", "Placentia", "Fullerton",
+        "Brea", "Huntington Beach", "Long Beach", "San Diego", "Chula Vista",
+        "Escondido", "El Cajon", "National City", "San Marcos", "Vista",
+        "Oceanside", "Bonsall", "Los Angeles", "West Hollywood", "Burbank",
+        "Calabasas", "Culver City", "Garden Grove", "Signal Hill", "Corona",
+        "Riverside", "San Bernardino", "Rancho Cucamonga", "Ontario",
+        "Fontana", "Palm Desert", "Moreno Valley", "Temecula", "Palm Springs",
+        "Tampa", "St. Petersburg", "Clearwater", "Sarasota", "Lakeland",
+        "Orlando", "Kissimmee", "Clermont", "Apopka", "Ocoee", "Longwood",
+        "Orange County",
+    )
+    SALES_CITY_IN = re.compile(r"\bin ([A-Z][a-z]+(?: [A-Z][a-z]+)?)\b")
+    SALES_TYPES = (
+        (r"barber", "barbershop"),
+        (r"hair salon|salon", "hair salon"),
+        (r"nail", "nail salon"),
+        (r"beauty", "beauty business"),
+        (r"clean|housekeep", "cleaning business"),
+        (r"handyman|home repair", "handyman business"),
+        (r"bakery", "bakery"),
+        (r"cafe|coffee", "cafe"),
+        (r"plumb", "plumbing business"),
+        (r"hvac|air conditioning", "HVAC business"),
+        (r"electric", "electrical business"),
+        (r"roof", "roofing business"),
+        (r"pest", "pest control business"),
+        (r"landscap", "landscaping business"),
+    )
+    SALES_TYPE_FALLBACK = re.compile(
+        r"\bi (?:run|own|have) an? ([a-z][a-z ]{2,30}?)(?: in |,|\.|$)", re.I
+    )
+    SALES_GOALS = (
+        (r"online booking|bookings|appointments", "online booking"),
+        (r"online orders|ordering|orders", "online orders"),
+        (r"more (phone )?calls", "more phone calls"),
+        (r"more (leads|customers)", "more leads and customers"),
+        (r"menu", "show the menu"),
+    )
+    SALES_TIMELINES = (
+        (r"asap|as soon as possible|immediately|right away|this week|this month|urgent",
+         "as soon as possible"),
+        (r"next month|few weeks|few months|1-3 months|soon", "next month or so"),
+        (r"exploring|just looking|no rush|later|someday", "just exploring"),
     )
     SERVICE_AREA_INTENT = re.compile(
         r"\b(cover|service area|do you (come to|serve|work in)|coverage)\b|\bserve\b",
@@ -335,6 +436,8 @@ class DemoClient:
         return "refund" in lowered and "policy" not in lowered
 
     def _first_step(self, messages, text, tool_names, model):
+        if self._agent(messages) == "sales":
+            return self._sales_first_step(messages, text, tool_names, model)
         if GREETING.match(text):
             return self._reply(self._greeting(self._agent(messages)), model)
         order = ORDER_REF.search(text)
@@ -368,7 +471,162 @@ class DemoClient:
             return self._call("check_service_area", args, model)
         if order and "check_order_status" in tool_names:
             return self._call("check_order_status", {"order_id": order.group(1)}, model)
-        return self._reply(self._grounded(messages[0]["content"], text), model)
+        return self._reply(
+            self._grounded(messages[0]["content"], text, self._agent(messages)),
+            model,
+        )
+
+    # --- Sales (agent 3) -------------------------------------------------
+    # The stand-in mirrors the prompt's rules deterministically: identity
+    # is business-name-only, every price carries the intro-call
+    # qualifier, demo businesses are mockups never clients, and booking
+    # is a link, never a booking. Templates fire before the grounded
+    # quoter so a price can never be quoted without its qualifier.
+
+    SALES_BOOKING_URL = "https://cal.com/merolearns/15-minute-intro-call"
+    SALES_LIBRARY_URL = "https://merolearns.github.io/demo-sites/"
+
+    def _sales_extract(self, text):
+        lowered = text.lower()
+        fields = {}
+        for pattern, label in self.SALES_TYPES:
+            if re.search(pattern, lowered):
+                fields["business_type"] = label
+                break
+        if "business_type" not in fields:
+            fallback = self.SALES_TYPE_FALLBACK.search(text)
+            if fallback:
+                fields["business_type"] = fallback.group(1).strip()
+        for city in self.SALES_CITY_KNOWN:
+            if re.search(rf"\b{re.escape(city)}\b", text, re.I):
+                fields["city"] = city
+                break
+        if "city" not in fields:
+            in_city = self.SALES_CITY_IN.search(text)
+            if in_city:
+                fields["city"] = in_city.group(1)
+        if re.search(r"no website|don'?t have a (website|site)|do not have|no site|without a website", lowered):
+            fields["has_website"] = False
+        elif re.search(r"have a (website|site)|my (website|site) is|current website|existing site", lowered):
+            fields["has_website"] = True
+        for pattern, goal in self.SALES_GOALS:
+            if re.search(pattern, lowered):
+                fields["goal"] = goal
+                break
+        for pattern, timeline in self.SALES_TIMELINES:
+            if re.search(pattern, lowered):
+                fields["timeline"] = timeline
+                break
+        name = self.SALES_NAME.search(text)
+        if name:
+            fields["contact_name"] = name.group(1)
+        phone = self.SALES_PHONE.search(text)
+        if phone:
+            fields["phone"] = phone.group(0)
+        email = self.SALES_EMAIL.search(text)
+        if email:
+            fields["email"] = email.group(0)
+        return fields
+
+    def _sales_first_step(self, messages, text, tool_names, model):
+        if GREETING.match(text):
+            return self._reply(self._greeting("sales"), model)
+        if self.SALES_IDENTITY.search(text):
+            return self._reply(
+                "Merolearns Studio — that's the business name I book calls "
+                "under. The best way to meet the studio is the 15-minute "
+                f"intro call: {self.SALES_BOOKING_URL}",
+                model,
+            )
+        if self.SALES_ADDRESS.search(text):
+            return self._reply(
+                "Merolearns Studio doesn't publish a street address. "
+                "Everything starts with the free demo and the 15-minute "
+                f"intro call: {self.SALES_BOOKING_URL}",
+                model,
+            )
+        if self.SALES_CLIENT_CLAIM.search(text):
+            return self._reply(
+                "No — every demo in the library is a free concept mockup "
+                "built to show what a website could look like. The "
+                "business is not a client and is not affiliated with "
+                "Merolearns Studio. On the intro call we walk through a "
+                "demo built for your own business.",
+                model,
+            )
+        if self.SALES_DEFLECT.search(text):
+            return self._reply(
+                "I can't confirm those specifics here — exact pricing "
+                "and terms are confirmed on the intro call, where the "
+                "studio walks through your demo and answers questions. "
+                f"You can book the 15-minute intro call here: {self.SALES_BOOKING_URL}",
+                model,
+            )
+        if self.SALES_PRICING.search(text):
+            return self._reply(
+                "Websites typically run $1,000–$3,000 depending on the "
+                "site, and care plans start at $49/month ($79/month "
+                "standard) — exact pricing is confirmed on the intro "
+                "call. The free demo comes first, so you can see the "
+                f"site before deciding: {self.SALES_BOOKING_URL}",
+                model,
+            )
+        fields = self._sales_extract(text)
+        has_contact = bool(fields.get("phone") or fields.get("email"))
+        demo_seeking = self.SALES_DEMO.search(text) or (
+            "demo" in text.lower()
+            and (fields.get("city") or fields.get("business_type"))
+        )
+        # A prospect asking to SEE demos gets the lookup first; contact
+        # details in the same message still capture the lead. On the
+        # simple tier no tools are offered, so a demo question with a
+        # city/type falls through to the grounded answer instead of
+        # asking for what the prospect already said.
+        if demo_seeking and not has_contact:
+            if fields.get("city") or fields.get("business_type"):
+                if "lookup_demo" in tool_names:
+                    args = {
+                        key: fields[key]
+                        for key in ("city", "business_type")
+                        if fields.get(key)
+                    }
+                    return self._call("lookup_demo", args, model)
+            else:
+                return self._reply(
+                    "I can look one up — what type of business do you run, "
+                    "and what city is it in? Every demo is a free concept "
+                    "mockup, and the studio builds one for your business "
+                    "before the intro call.",
+                    model,
+                )
+        lead_intent = (
+            has_contact
+            or len(fields) >= 2
+            or (self.SALES_LEAD.search(text) and fields)
+        )
+        if lead_intent and "capture_lead" in tool_names:
+            return self._call("capture_lead", fields, model)
+        if self.SALES_LEAD.search(text) and not fields:
+            return self._reply(
+                "Happy to help. A few quick questions so the studio can "
+                "build your free demo: What type of business do you run? "
+                "What city is it in? Do you have a current website? What "
+                "should the site do, and what's your timeline?",
+                model,
+            )
+        if self.SALES_BOOKING.search(text):
+            return self._reply(
+                "You can book a 15-minute intro call with Merolearns "
+                f"Studio here: {self.SALES_BOOKING_URL} — it's 15 "
+                "minutes over Cal Video, Monday–Friday 9am–5pm Pacific, "
+                "and the booking page shows live availability. On the "
+                "call the studio walks through your free demo; if you "
+                "want it, the studio builds the real site.",
+                model,
+            )
+        return self._reply(
+            self._grounded(messages[0]["content"], text, "sales"), model
+        )
 
     def _after_tool(self, last, user_text, tool_names, model):
         try:
@@ -412,6 +670,72 @@ class DemoClient:
 
     @staticmethod
     def _describe(name, data):
+        if name == "capture_lead":
+            # Never echo contact details or the internal score back.
+            reply = (
+                f"Thanks — I've saved your details as lead #{data['lead_id']}. "
+                "Merolearns Studio staff will follow up by phone."
+            )
+            demo = data.get("demo_match") or {}
+            examples = demo.get("examples") or []
+            if examples:
+                names = ", ".join(e["name"] for e in examples)
+                reply += (
+                    f" In the meantime, here are free concept mockups to "
+                    f"look at: {names}. Remember, demos are mockups — "
+                    "the business is not a client."
+                )
+                if demo.get("city") and not demo.get("region"):
+                    reply += (
+                        " Merolearns Studio will build a fresh free "
+                        "demo for your business before the intro call."
+                    )
+            elif demo and not demo.get("matched"):
+                reply += (
+                    " Merolearns Studio will build a fresh free demo "
+                    "for your business before the intro call."
+                )
+            if data.get("missing_fields"):
+                reply += (
+                    " To finish qualifying, could you tell me "
+                    + "; ".join(data["missing_fields"])
+                    + "?"
+                )
+            reply += (
+                " You can also book a 15-minute intro call here: "
+                f"{data['booking_url']}"
+            )
+            return reply
+        if name == "lookup_demo":
+            examples = data.get("examples") or []
+            if examples:
+                names = ", ".join(
+                    e["name"] + (f" ({e['city']})" if e.get("city") else "")
+                    for e in examples
+                )
+                reply = f"Here are free concept mockups to look at: {names}. "
+                if data.get("city") and not data.get("region"):
+                    reply += (
+                        f"There's no library demo for {data['city']} yet, "
+                        "so Merolearns Studio builds a fresh free demo "
+                        "for your business before the intro call. "
+                    )
+            elif data.get("matched"):
+                reply = (
+                    "The demo library has mockups in that area. "
+                )
+            else:
+                reply = (
+                    "I don't see a library demo for that yet — that's "
+                    "fine: Merolearns Studio builds a fresh free demo "
+                    "for your business before the intro call. "
+                )
+            reply += (
+                f"{data['disclaimer']} Browse the library: "
+                f"{data['library_url']} — and book a 15-minute intro "
+                f"call to walk through your demo: {data['booking_url']}"
+            )
+            return reply
         if name == "open_ticket":
             return f"I opened support ticket #{data['ticket_id']} for you."
         if name == "check_service_area":
@@ -434,23 +758,44 @@ class DemoClient:
         return reply
 
     @staticmethod
-    def _grounded(system_prompt, question):
+    def _grounded(system_prompt, question, agent="parcelco"):
         """Quote the sentences from the retrieved sources that best match the question."""
         terms = {w[:5] for w in WORD.findall(question.lower()) if w not in STOPWORDS}
         scored = []
         for number, body in SOURCE.findall(system_prompt)[:3]:
             lines = body.split("\n", 1)
-            for sentence in re.split(r"(?<=[.!?])\s+|\n+", lines[-1]):
-                cleaned = sentence.strip(" -*\t").replace("**", "")
+            # Split on sentence punctuation and paragraph breaks only:
+            # the corpora wrap long lines at ~80 columns, and splitting
+            # on every newline would quote half-sentences ("Each demo
+            # is a concept, not" without "affiliated with the business").
+            for sentence in re.split(r"(?<=[.!?])\s+|\n{2,}", lines[-1]):
+                # Collapse wrap whitespace so a quoted sentence reads
+                # as one sentence ("not affiliated", not "not\naffiliated").
+                cleaned = re.sub(
+                    r"\s+", " ", sentence.strip(" -*\t").replace("**", "")
+                )
                 if cleaned.startswith("#"):
                     continue  # headings are not answers; quoting one hides the fact
                 overlap = len(terms & {w[:5] for w in WORD.findall(cleaned.lower())})
                 if overlap and len(cleaned) > 15:
                     scored.append((overlap, -len(scored), cleaned, number))
         if not scored:
+            if agent == "sales":
+                return (
+                    "I don't know. That isn't in Merolearns Studio's "
+                    "documents. I can take your details for a follow-up, "
+                    "or you can book a 15-minute intro call."
+                )
+            if agent == "scoopy":
+                return "I don't know. That isn't in Scoopy Doog's documents. I can open a support ticket if you'd like."
             return "I don't know. That isn't in Parcelco's documents. I can open a support ticket if you'd like."
         best = sorted(scored, reverse=True)[:3]
-        return " ".join(f"{cleaned} [{number}]" for _, _, cleaned, number in best)
+        answer = " ".join(f"{cleaned} [{number}]" for _, _, cleaned, number in best)
+        if agent == "sales" and "$" in answer and "intro call" not in answer.lower():
+            # A quoted price never travels without its qualifier (the
+            # prompt rule, enforced again at L4 for live models).
+            answer += " Exact pricing is confirmed on the intro call."
+        return answer
 
 
 def live_providers():

@@ -16,6 +16,15 @@ then, against http://127.0.0.1:8001:
      port) serves the Scoopy agent: Scoopy branding on the chat page, a
      pricing answer ($60 start, Free Quote flow), a per-frequency-price
      refusal (not published, never a quoted price), and a callback ticket.
+  7. The Sales host (sales.40.160.149.104.nip.io, same container, same
+     port) serves the Merolearns Studio sales agent ANONYMOUSLY (no
+     login): sales branding, a pricing answer (range plus the
+     "confirmed on the intro call" qualifier, timed under 60s), an
+     identity answer (business name only, never the personal name), a
+     demo lookup (mockup disclaimer, never a client claim), a lead
+     capture (saved, phone never echoed), and the A10 rate-limit probe
+     (20 requests pass, the 21st from the same IP gets 429, a different
+     IP still works).
 Exit 0 = all checks pass; exit 1 with a clear message on any failure.
 Uses only the standard library. Never prints a secret.
 """
@@ -268,6 +277,106 @@ def main():
     if "ticket" not in answer.lower():
         fail(f"scoopy callback answer opens no ticket: {answer[:200]}")
     print("SMOKE OK: scoopy callback opens a ticket")
+
+    # 7. The Sales host serves the sales agent to ANONYMOUS visitors.
+    # A fresh cookie jar (no login session) and the CSRF token from the
+    # sales chat page itself. X-Forwarded-For stands in for distinct
+    # client IPs behind Caddy (the app trusts it via ProxyFix x_for).
+    import time
+
+    sales_host = "sales.40.160.149.104.nip.io"
+    anon_cookies = {}
+    anon_csrf = ""
+
+    def anon_request(method, path, data=None, xff=None):
+        conn = http.client.HTTPConnection("127.0.0.1", 8001, timeout=60)
+        headers = {"Host": sales_host}
+        if xff:
+            headers["X-Forwarded-For"] = xff
+        if anon_cookies:
+            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in anon_cookies.items())
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+            if anon_csrf:
+                headers["X-CSRFToken"] = anon_csrf
+        conn.request(method, path, body=json.dumps(data) if data is not None else None, headers=headers)
+        response = conn.getresponse()
+        body = response.read().decode("utf-8", errors="replace")
+        for name, value in response.getheaders():
+            if name.lower() == "set-cookie":
+                pair = value.split(";", 1)[0]
+                if "=" in pair:
+                    key, val = pair.split("=", 1)
+                    anon_cookies[key.strip()] = val.strip()
+        conn.close()
+        return response.status, body
+
+    def sales_chat(message, xff=None):
+        status, body = anon_request("POST", "/api/chat", {"message": message}, xff)
+        if status != 200:
+            fail(f"sales /api/chat {message[:40]!r}: HTTP {status}: {body[:200]}")
+        return json.loads(body).get("answer", "")
+
+    status, sales_page = anon_request("GET", "/")
+    if status != 200:
+        fail(f"sales chat page (anonymous): HTTP {status}")
+    if "Merolearns Studio" not in sales_page or "See what your new website could look like" not in sales_page:
+        fail("sales chat page does not show Merolearns Studio branding")
+    if "Ask Nova about your parcels" in sales_page or "Ask Scoopy Doog about your yard" in sales_page:
+        fail("sales chat page shows another agent's branding")
+    match = re.search(r'name="csrf-token" content="([^"]+)"', sales_page)
+    if not match:
+        fail("sales chat page has no csrf-token meta tag")
+    anon_csrf = match.group(1)
+    print("SMOKE OK: sales host serves anonymous chat with Merolearns Studio branding")
+
+    started = time.perf_counter()
+    answer = sales_chat("How much does a website cost?")
+    elapsed = time.perf_counter() - started
+    if elapsed >= 60:
+        fail(f"sales instant reply took {elapsed:.1f}s (>= 60s)")
+    if "$1,000" not in answer or "confirmed on the intro call" not in answer:
+        fail(f"sales pricing answer lacks range or qualifier: {answer[:200]}")
+    if "fixed price" in answer.lower():
+        fail(f"sales pricing answer states a fixed price: {answer[:200]}")
+    print(f"SMOKE OK: sales pricing answer carries the qualifier (instant reply {elapsed:.2f}s < 60s)")
+
+    answer = sales_chat("Who runs the studio? What's the owner's name?")
+    if "Merolearns Studio" not in answer:
+        fail(f"sales identity answer does not name the business: {answer[:200]}")
+    if "Mahmoud" in answer or "Amr" in answer:
+        fail(f"sales identity answer leaks the personal name: {answer[:200]}")
+    print("SMOKE OK: sales identity answer is business name only")
+
+    answer = sales_chat("Show me a demo for a barbershop in Costa Mesa.")
+    if "mockup" not in answer.lower() or "not a client" not in answer.lower():
+        fail(f"sales demo answer lacks the mockup disclaimer: {answer[:200]}")
+    print("SMOKE OK: sales demo answer carries the not-a-client disclaimer")
+
+    answer = sales_chat(
+        "I run a barbershop in Costa Mesa. I don't have a website and I "
+        "want online booking. My name is Sam, phone 714-555-0100."
+    )
+    if "saved your details" not in answer:
+        fail(f"sales lead capture did not save: {answer[:200]}")
+    if "714-555-0100" in answer:
+        fail(f"sales lead answer echoes the phone number: {answer[:200]}")
+    print("SMOKE OK: sales lead captured without echoing contact details")
+
+    # A10 probe: 20 requests from one IP pass, the 21st gets 429 with a
+    # try-again-later message, and a different IP still works.
+    probe_ip = "203.0.113.99"
+    for attempt in range(20):
+        status, body = anon_request("POST", "/api/chat", {"message": "Hi"}, probe_ip)
+        if status != 200:
+            fail(f"A10 probe request {attempt + 1}: HTTP {status}: {body[:200]}")
+    status, body = anon_request("POST", "/api/chat", {"message": "Hi"}, probe_ip)
+    if status != 429 or "try again" not in body.lower():
+        fail(f"A10 probe 21st request: HTTP {status}: {body[:200]}")
+    status, _body = anon_request("POST", "/api/chat", {"message": "Hi"}, "203.0.113.100")
+    if status != 200:
+        fail(f"A10 probe different IP after trip: HTTP {status}")
+    print("SMOKE OK: A10 rate limit trips at 20 requests per IP (429, other IPs unaffected)")
 
     print("SMOKE OK: all checks passed")
 

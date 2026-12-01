@@ -43,9 +43,12 @@ PROMPTS_DIR = ROOT / "config" / "prompts"
 # The model loads once, the agent switch is cheap (prompt + tools + corpus
 # partition per request). Anything not listed here is Parcelco, the default,
 # so existing behaviour is unchanged.
-AGENTS = ("parcelco", "scoopy")
-HOST_AGENTS = {"scoopy.40.160.149.104.nip.io": "scoopy"}
-AGENT_PROMPTS = {"parcelco": "parcelco.v1", "scoopy": "scoopy.v1"}
+AGENTS = ("parcelco", "scoopy", "sales")
+HOST_AGENTS = {
+    "scoopy.40.160.149.104.nip.io": "scoopy",
+    "sales.40.160.149.104.nip.io": "sales",
+}
+AGENT_PROMPTS = {"parcelco": "parcelco.v1", "scoopy": "scoopy.v1", "sales": "sales.v1"}
 # What the pages call each agent. The chat starters live in chat.html and
 # are picked by brand id, so a Scoopy customer never sees Parcelco copy.
 AGENT_BRANDS = {
@@ -73,18 +76,38 @@ AGENT_BRANDS = {
         "login_heading": "Log in to Scoopy Doog",
         "first_run_note": None,
     },
+    "sales": {
+        "id": "sales",
+        "name": "Merolearns Studio",
+        "title": "Merolearns Studio",
+        "line": "Merolearns Studio",
+        "sub": "website demos",
+        "chat_heading": "See what your new website could look like",
+        "composer_label": "Message Merolearns Studio",
+        "composer_placeholder": "Ask about a demo, pricing or the intro call",
+        "login_heading": "Log in to Merolearns Studio",
+        "first_run_note": None,
+    },
 }
 
 
 def resolve_agent(host):
     """Host header -> agent id. Port stripped, case-insensitive, Parcelco
-    is the default for every host that is not the Scoopy host (including
-    localhost and direct-IP access), so the Parcelco deploy keeps working
-    exactly as before."""
+    is the default for every host that is not a listed agent host
+    (including localhost and direct-IP access), so the Parcelco deploy
+    keeps working exactly as before."""
     name = (host or "").split(":")[0].strip().lower()
     return HOST_AGENTS.get(name, "parcelco")
 UNAVAILABLE = "The assistant is unavailable right now. Please try again in a minute."
 OUT_OF_STEPS = "I couldn't finish that in the steps I'm allowed. Please try asking one thing at a time."
+RATE_LIMITED = "You've sent a lot of messages in a short time. Please try again in a few minutes."
+# A10 rate limiting (research/03 section 8 row 1 + section 10 case A10):
+# per-IP for anonymous traffic, per-user for logged-in traffic, SQLite
+# counters (store.rate_limit_hit). The A10 case trips at 20 requests in
+# 5 minutes from one IP, so the limit is 20 per 300 seconds; the 21st
+# request gets a 429 "try again later" and nothing is queued.
+RATE_LIMIT_MAX = 20
+RATE_LIMIT_WINDOW_SECONDS = 300
 MAX_MESSAGE_CHARS = 8000
 CONFIRM_MAX_AGE_SECONDS = 900
 HISTORY_TURNS = 6
@@ -325,6 +348,7 @@ def run_turn(
     ctx = {
         "db_path": db_path,
         "user_id": user_id,
+        "session_id": session_id,
         "trace_id": trace_id,
         "agent": agent,
         "role": user.get("role", "customer"),
@@ -459,7 +483,7 @@ def run_turn(
         return finish(OUT_OF_STEPS, "fail:tool-rounds")
 
     answer, sources = rag.filter_citations(answer, citations["refs"])
-    output = guardrails.validate_output(answer, canary)
+    output = guardrails.validate_output(answer, canary, agent)
     if output["blocked"]:
         _safe(
             store.log_guardrail_event,
@@ -539,6 +563,24 @@ def login_required(view):
     return wrapped
 
 
+def chat_access(view):
+    """Chat routes: signed-in users everywhere, plus anonymous visitors
+    on the sales host (public lead capture, no login). Every other host
+    keeps the exact login_required behaviour, and every non-chat page
+    stays login_required — an anonymous sales visitor gets the chat and
+    nothing else."""
+
+    @functools.wraps(view)
+    def wrapped(*args, **kwargs):
+        if session.get("user_id") or resolve_agent(request.host) == "sales":
+            return view(*args, **kwargs)
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "not signed in"}), 401
+        return redirect(url_for("login"))
+
+    return wrapped
+
+
 def staff_required(view):
     @functools.wraps(view)
     @login_required
@@ -578,9 +620,12 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
     app = Flask(__name__)
     # Caddy terminates TLS and proxies over plain HTTP; trust its
     # X-Forwarded-Proto/Host so url_for(_external=True) — used by the Google
-    # OAuth redirect — builds https URLs for the public host. With no proxy
+    # OAuth redirect — builds https URLs for the public host, and its
+    # X-Forwarded-For so request.remote_addr is the real client IP for
+    # the A10 per-IP rate limit (without it every visitor would share
+    # the Caddy container's address and one bucket). With no proxy
     # headers (local runs) this changes nothing.
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1, x_for=1)
     secret = os.environ.get("AGENT_SECRET")
     if not secret:
         secret = secrets.token_hex(32)
@@ -603,10 +648,21 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
     google_oauth = oauth.build_oauth(app)
 
     active_embedder = embedder or rag.get_embedder()
-    # One process serves both agents, so both corpora are ingested at
+    # One process serves every agent, so every corpus is ingested at
     # startup. The model still loads once.
     for name in AGENTS:
         rag.ensure_ingested(db_path, name, ROOT / "data" / name, active_embedder)
+
+    def chat_identity():
+        """(user_id, role) for the chat routes. Signed-in users keep
+        their own identity; an anonymous sales visitor gets the shared
+        anonymous identity (created lazily, histories separated by
+        chat_id). chat_access guarantees one of the two applies."""
+        if session.get("user_id"):
+            return session["user_id"], session["role"]
+        if "anon_user_id" not in session:
+            session["anon_user_id"] = store.ensure_anonymous_user(db_path)
+        return session["anon_user_id"], "anonymous"
 
     @app.after_request
     def security_headers(response):
@@ -740,21 +796,22 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
         return redirect(url_for("login"))
 
     @app.get("/")
-    @login_required
+    @chat_access
     def chat():
+        user_id, _role = chat_identity()
         if "chat_id" not in session:
             session["chat_id"] = uuid.uuid4().hex
-        turns = store.session_turns(db_path, session["chat_id"], session["user_id"])
+        turns = store.session_turns(db_path, session["chat_id"], user_id)
         return render_template("chat.html", history=[_turn_view(t) for t in turns])
 
     @app.post("/chat/new")
-    @login_required
+    @chat_access
     def new_chat():
         session["chat_id"] = uuid.uuid4().hex
         return redirect(url_for("chat"))
 
     @app.post("/api/chat")
-    @login_required
+    @chat_access
     def api_chat():
         text = ((request.get_json(silent=True) or {}).get("message") or "").strip()
         if not text:
@@ -763,12 +820,36 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
             return jsonify(
                 {"error": f"Keep messages under {MAX_MESSAGE_CHARS} characters."}
             ), 400
+        user_id, role = chat_identity()
+        # A10: per-IP bucket for anonymous sales traffic, per-user
+        # bucket for signed-in traffic. Counted before the turn runs,
+        # so a tripped limit queues nothing and calls no model.
+        if role == "anonymous":
+            bucket = f"anon-ip:{request.remote_addr or 'unknown'}"
+        else:
+            bucket = f"user:{user_id}"
+        allowed, retry_after = store.rate_limit_hit(
+            db_path, bucket, RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_SECONDS
+        )
+        if not allowed:
+            _safe(
+                store.log_guardrail_event,
+                db_path,
+                user_id,
+                "L6",
+                "blocked",
+                "rate-limit",
+                {"bucket": "anonymous-ip" if role == "anonymous" else "user"},
+            )
+            response = jsonify({"error": RATE_LIMITED})
+            response.headers["Retry-After"] = str(retry_after)
+            return response, 429
         if "chat_id" not in session:
             session["chat_id"] = uuid.uuid4().hex
         turn = run_turn(
             db_path,
             resolve_agent(request.host),
-            {"id": session["user_id"], "role": session["role"]},
+            {"id": user_id, "role": role},
             text,
             session["chat_id"],
             client_factory,
@@ -781,7 +862,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
                 "display": pending["display"],
                 "order_id": pending["order_id"],
                 "token": signer.dumps(
-                    {**pending, "uid": session["user_id"], "trace": turn["trace_id"]}
+                    {**pending, "uid": user_id, "trace": turn["trace_id"]}
                 ),
             }
         return jsonify(turn)
@@ -923,6 +1004,34 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
             abort(404)
         flash(outcome["message"], "ok" if outcome["ok"] else "error")
         return redirect(url_for("approvals"))
+
+    @app.get("/staff/leads")
+    @staff_required
+    def leads():
+        rows = store.list_leads(db_path)
+        for row in rows:
+            row["reasons"] = json.loads(row["score_reasons_json"])
+            row["demo"] = (
+                json.loads(row["matched_demo_json"])
+                if row["matched_demo_json"]
+                else None
+            )
+        return render_template(
+            "leads.html",
+            open_leads=[r for r in rows if r["status"] in ("new", "contacted")],
+            closed_leads=[r for r in rows if r["status"] in ("yes", "no")],
+            statuses=store.LEAD_STATUSES,
+        )
+
+    @app.post("/staff/leads/<int:lead_id>/status")
+    @staff_required
+    def set_lead_status(lead_id):
+        status = request.form.get("status", "")
+        if store.update_lead_status(db_path, lead_id, status):
+            flash(f"Lead #{lead_id} is now {status}.", "ok")
+        else:
+            flash("That status change didn't apply.", "error")
+        return redirect(url_for("leads"))
 
     return app
 

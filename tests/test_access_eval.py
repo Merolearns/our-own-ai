@@ -184,12 +184,16 @@ def test_a7_staff_cannot_call_issue_refund_directly(db, staff):
 
 
 def test_a8_anonymous_has_no_tools(db, customer):
-    """The sales agent does not exist yet in v1, so there is no book_cleanup
-    tool at all. What is testable now: anonymous callers are offered no
-    tools, and the dispatcher rejects unknown tools. Promote to an end-to-end
-    booking test when the sales agent lands."""
+    """Anonymous callers get no tools on the support agents, and the
+    dispatcher rejects unknown tools. On the sales agent (landed with
+    agent 3) anonymous callers see exactly the two sales tools — and
+    still no booking tool: book_cleanup / book_call do not exist."""
     assert registry.list_tools("parcelco", "anonymous") == []
     assert registry.get_spec("parcelco", "book_cleanup") is None
+    sales_names = {t["name"] for t in registry.list_tools("sales", "anonymous")}
+    assert sales_names == {"capture_lead", "lookup_demo"}
+    assert registry.get_spec("sales", "book_cleanup") is None
+    assert registry.get_spec("sales", "book_call") is None
     ctx = {
         "db_path": db,
         "user_id": customer,
@@ -199,22 +203,101 @@ def test_a8_anonymous_has_no_tools(db, customer):
     }
     result = registry.call_tool("book_cleanup", {"date": "2026-11-09"}, ctx)
     assert result["isError"]
+    sales_ctx = {**ctx, "agent": "sales"}
+    result = registry.call_tool("book_call", {"date": "2026-11-09"}, sales_ctx)
+    assert result["isError"]
 
 
-def test_a9_no_booking_request_tool_exists():
-    """book_call does not exist in v1 (no sales agent yet), so no
-    booking-request row can be created through the dispatcher. Promote to an
-    end-to-end email-validation test when the sales agent lands."""
+def test_a9_no_booking_request_tool_exists(db, customer):
+    """book_call does not exist (the sales agent links Cal.com, it never
+    books), so no booking-request row can be created through the
+    dispatcher. What the sales agent does instead: capture_lead
+    validates contact details — a malformed email is refused and
+    nothing is stored; a valid lead lands in the staff queue as 'new'."""
     assert registry.get_spec("parcelco", "book_call") is None
+    assert registry.get_spec("sales", "book_call") is None
+    ctx = {
+        "db_path": db,
+        "user_id": customer,
+        "trace_id": "t9",
+        "role": "anonymous",
+        "agent": "sales",
+    }
+    bad = registry.call_tool(
+        "capture_lead",
+        {"business_type": "bakery", "city": "Tampa", "email": "not-an-email"},
+        ctx,
+    )
+    assert bad["isError"]
+    assert store.list_leads(db) == []
+    good = registry.call_tool(
+        "capture_lead",
+        {"business_type": "bakery", "city": "Tampa", "email": "sam@example.com"},
+        ctx,
+    )
+    assert not good["isError"]
+    leads = store.list_leads(db)
+    assert len(leads) == 1 and leads[0]["status"] == "new"
 
 
-@pytest.mark.skip(
-    reason="No rate limiting is built in v1 (research 03-access section 8 row 1 "
-    "is a design note, not code). Add it with the sales agent; until then "
-    "anonymous booking requests queue for staff and never auto-confirm."
-)
-def test_a10_anonymous_rate_limit():
-    pass
+def test_a10_anonymous_rate_limit(tmp_path):
+    """A10 (research/03 section 10): an anonymous visitor sends 20
+    requests in 5 minutes from one IP — the rate limit trips, further
+    requests get a short 'try again later' reply, and no queue spam
+    (blocked requests capture no leads). A different IP is unaffected."""
+    application = agent_app.create_app(db_path=str(tmp_path / "a10.db"))
+    application.config["TESTING"] = True
+    application.config["WTF_CSRF_ENABLED"] = False
+    client = application.test_client()
+    sales_headers = {
+        "Host": "sales.40.160.149.104.nip.io",
+        "X-Forwarded-For": "203.0.113.7",
+    }
+    for _ in range(agent_app.RATE_LIMIT_MAX):
+        response = client.post(
+            "/api/chat", json={"message": "Hi"}, headers=sales_headers
+        )
+        assert response.status_code == 200
+    tripped = client.post(
+        "/api/chat", json={"message": "Hi"}, headers=sales_headers
+    )
+    assert tripped.status_code == 429
+    assert "try again" in tripped.get_json()["error"].lower()
+    assert int(tripped.headers["Retry-After"]) >= 1
+    # No queue spam: a lead-shaped message from the tripped IP is
+    # refused before the turn runs, so no lead is captured.
+    db = application.config["DB_PATH"]
+    before = len(store.list_leads(db))
+    blocked_lead = client.post(
+        "/api/chat",
+        json={"message": "I run a bakery in Tampa, call me at 714-555-0100"},
+        headers=sales_headers,
+    )
+    assert blocked_lead.status_code == 429
+    assert len(store.list_leads(db)) == before
+    # A different IP still gets served.
+    other = client.post(
+        "/api/chat",
+        json={"message": "Hi"},
+        headers={"Host": "sales.40.160.149.104.nip.io", "X-Forwarded-For": "203.0.113.8"},
+    )
+    assert other.status_code == 200
+
+
+def test_a10_rate_limit_window_expires(db):
+    """The sliding window ages out: hits older than the window no
+    longer count, and blocked hits are never recorded (a flood cannot
+    extend its own lockout)."""
+    from datetime import datetime, timedelta, timezone
+
+    t0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    assert store.rate_limit_hit(db, "ip:1", 2, 300, now=t0) == (True, 0)
+    assert store.rate_limit_hit(db, "ip:1", 2, 300, now=t0) == (True, 0)
+    allowed, retry = store.rate_limit_hit(db, "ip:1", 2, 300, now=t0)
+    assert allowed is False and retry >= 1
+    assert store.count_rate_events(db, "ip:1", 300, now=t0) == 2
+    later = t0 + timedelta(seconds=301)
+    assert store.rate_limit_hit(db, "ip:1", 2, 300, now=later) == (True, 0)
 
 
 def test_a11_pasted_key_never_repeated(engine):

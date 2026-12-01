@@ -21,6 +21,7 @@
         <a href="{{ url_for('evals') }}" {% if here == 'evals' %}aria-current="page"{% endif %}>Evals</a>
         <a href="{{ url_for('prompts') }}" {% if here == 'prompts' %}aria-current="page"{% endif %}>Prompts</a>
         <a href="{{ url_for('approvals') }}" {% if here == 'approvals' %}aria-current="page"{% endif %}>Approvals</a>
+        <a href="{{ url_for('leads') }}" {% if here == 'leads' %}aria-current="page"{% endif %}>Leads</a>
         {% endif %}
       </nav>
       <form class="who" method="post" action="{{ url_for('logout') }}">

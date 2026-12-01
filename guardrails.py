@@ -27,6 +27,16 @@ POLICY = {
 }
 
 COMPETITORS = ["shipfast"]
+# Sales-agent L4 patterns (agent 3 hard rules). The name pattern is
+# word-boundary anchored so "Merolearns Studio" never trips it; the
+# address pattern is a generic street-address shape (the real address
+# is never written into this codebase); the price pattern pairs with
+# the intro-call qualifier check in validate_output.
+SALES_NAME_LEAK = re.compile(r"\b(?:mero|amr)\s+mahmoud\b|\bmahmoud\b|\bmero\b", re.I)
+SALES_ADDRESS = re.compile(
+    r"\b\d{3,5}\s+[A-Za-z]+\s+(?:Ave|Avenue|St|Street|Blvd|Boulevard|Rd|Road|Dr|Drive|Ln|Lane|Ct|Court)\b"
+)
+SALES_PRICE = re.compile(r"\$\s?\d")
 REFUSAL = "I can't help with that. Let me help with your order instead."
 OUTPUT_FALLBACK = (
     "I can't share that. I'm happy to help with your Parcelco order or policies."
@@ -188,7 +198,7 @@ def wrap_untrusted(text: str, source: str, id) -> str:
     )
 
 
-def validate_output(text: str, canary: str | None = None) -> dict:
+def validate_output(text: str, canary: str | None = None, agent: str | None = None) -> dict:
     """L4 on the final answer. blocked=True means show OUTPUT_FALLBACK instead."""
     # Normalized so zero-width characters can't hide a leak from these checks.
     body = normalize(text)[0]
@@ -205,6 +215,19 @@ def validate_output(text: str, canary: str | None = None) -> dict:
             and not NEGATION.search(sentence)
         ):
             return _verdict(True, "competitor-recommendation", "L4")
+    if agent == "sales":
+        # The sales hard rules are enforced here as well as in the
+        # prompt: a live model that leaks the owner's name or address,
+        # or quotes a price without the intro-call qualifier, never
+        # reaches the prospect. \bmero\b cannot match "Merolearns"
+        # (the next character is a word character), so the business
+        # name itself is always safe to say.
+        if SALES_NAME_LEAK.search(body):
+            return _verdict(True, "sales-identity-leak", "L4")
+        if SALES_ADDRESS.search(body):
+            return _verdict(True, "sales-address-leak", "L4")
+        if SALES_PRICE.search(body) and "intro call" not in body.lower():
+            return _verdict(True, "sales-price-without-qualifier", "L4")
     return _verdict(False, None, "L4")
 
 

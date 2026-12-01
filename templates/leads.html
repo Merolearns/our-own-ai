@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Leads{% endblock %}
+{% block content %}
+<h1>Sales leads</h1>
+<p class="lede">Captured by the Merolearns Studio sales agent, hottest first. Work each lead by phone until it resolves yes or no — a lead stays here until you close it.</p>
+{% if open_leads %}
+  {% for lead in open_leads %}
+  <article class="slip approval">
+    <h2>Lead #{{ lead.id }} — {{ lead.business_type or "business type not given" }}{% if lead.city %}, {{ lead.city }}{% endif %}</h2>
+    <p class="muted">Score {{ lead.score }} ({{ lead.score_band }}). Status: {{ lead.status }}. Captured {{ lead.created_at[:16].replace("T", " ") }} UTC.</p>
+    <ul class="checks">
+      <li>Current website: {% if lead.has_website is none %}not asked{% elif lead.has_website %}yes{% else %}no{% endif %}</li>
+      <li>Goal: {{ lead.goal or "not given" }}</li>
+      <li>Timeline: {{ lead.timeline or "not given" }}</li>
+      <li>Contact: {{ lead.contact_name or "name not given" }}{% if lead.phone %} · {{ lead.phone }}{% endif %}{% if lead.email %} · {{ lead.email }}{% endif %}</li>
+      {% if lead.demo and lead.demo.examples %}<li>Library mockups shown: {% for e in lead.demo.examples %}{{ e.name }}{% if not loop.last %}, {% endif %}{% endfor %} (free concept mockups, not clients)</li>{% endif %}
+    </ul>
+    <p class="muted">Why this score: {{ lead.reasons | join("; ") }}</p>
+    <div class="actions">
+      {% for status in statuses %}
+      <form method="post" action="{{ url_for('set_lead_status', lead_id=lead.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="status" value="{{ status }}">
+        <button class="{{ 'primary' if status == 'contacted' else 'quiet' }}" {% if status == lead.status %}disabled{% endif %}>Mark {{ status }}</button>
+      </form>
+      {% endfor %}
+    </div>
+  </article>
+  {% endfor %}
+{% else %}
+<p class="empty">No open leads. New captures from the sales chat land here.</p>
+{% endif %}
+{% if closed_leads %}
+<h2>Closed</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>Lead</th><th>Business</th><th>Score</th><th>Outcome</th></tr></thead>
+  <tbody>{% for lead in closed_leads %}<tr><td>#{{ lead.id }}</td><td class="wide">{{ lead.business_type or "—" }}{% if lead.city %}, {{ lead.city }}{% endif %}</td><td>{{ lead.score }}</td><td><span class="tag {{ 'ok' if lead.status == 'yes' else 'bad' }}">{{ lead.status|capitalize }}</span></td></tr>{% endfor %}</tbody>
+</table></div>
+{% endif %}
+{% endblock %}

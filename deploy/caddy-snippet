@@ -41,3 +41,18 @@ agents.40.160.149.104.nip.io {
 scoopy.40.160.149.104.nip.io {
 	reverse_proxy agent-platform:8000
 }
+
+# Agent 3 — Merolearns Studio sales (Dec 1, 2026). SAME container, SAME
+# port: the single process serves all three agents and picks the agent
+# from the request Host header (agents.* -> parcelco, scoopy.* -> scoopy,
+# sales.* -> sales, anything else -> parcelco). The sales chat is
+# anonymous/public (lead capture, no login) and rate-limited per IP
+# (A10); Caddy's X-Forwarded-For is what the app buckets on, and Caddy
+# sets it by default on reverse_proxy — no extra config needed. The
+# Caddy container is already on the agent-platform_default network, so
+# this block needs no new network connect — append, validate, reload,
+# same as before. Never reload a failed validation.
+
+sales.40.160.149.104.nip.io {
+	reverse_proxy agent-platform:8000
+}
