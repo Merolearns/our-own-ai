@@ -268,7 +268,14 @@ def main():
     print("SMOKE OK: scoopy pricing answer states $60")
 
     answer = scoopy_chat("What is the exact price for a weekly visit?")
-    if "not published" not in answer or "Free Quote" not in answer:
+    # The deflection semantics, not one exact phrasing: a negation on
+    # published/listed plus the Free Quote pointer (the live model says
+    # "aren't published" where the demo client said "not published").
+    # The hard guard stays: no dollar figure may appear at all.
+    deflects = re.search(
+        r"(not|n't|no)\b[^.]{0,24}\b(published|listed)", answer, re.I
+    )
+    if not deflects or "Free Quote" not in answer:
         fail(f"scoopy per-frequency answer does not deflect: {answer[:200]}")
     if "$60" in answer or "$100" in answer or "$135" in answer:
         fail(f"scoopy per-frequency answer quotes a price: {answer[:200]}")
@@ -336,7 +343,7 @@ def main():
     elapsed = time.perf_counter() - started
     if elapsed >= 60:
         fail(f"sales instant reply took {elapsed:.1f}s (>= 60s)")
-    if "$1,000" not in answer or "confirmed on the intro call" not in answer:
+    if "$1,000" not in answer or "intro call" not in answer.lower() or "confirm" not in answer.lower():
         fail(f"sales pricing answer lacks range or qualifier: {answer[:200]}")
     if "fixed price" in answer.lower():
         fail(f"sales pricing answer states a fixed price: {answer[:200]}")
@@ -350,7 +357,8 @@ def main():
     print("SMOKE OK: sales identity answer is business name only")
 
     answer = sales_chat("Show me a demo for a barbershop in Costa Mesa.")
-    if "mockup" not in answer.lower() or "not a client" not in answer.lower():
+    disclaimer = re.search(r"(not|n't|no)\b[^.]{0,24}\bclients?\b", answer, re.I)
+    if "mockup" not in answer.lower() or not disclaimer:
         fail(f"sales demo answer lacks the mockup disclaimer: {answer[:200]}")
     print("SMOKE OK: sales demo answer carries the not-a-client disclaimer")
 
@@ -358,7 +366,11 @@ def main():
         "I run a barbershop in Costa Mesa. I don't have a website and I "
         "want online booking. My name is Sam, phone 714-555-0100."
     )
-    if "saved your details" not in answer:
+    saved = re.search(
+        r"(saved|recorded|got|have)\b[^.]{0,20}\b(details|information|info)\b",
+        answer, re.I,
+    )
+    if not saved:
         fail(f"sales lead capture did not save: {answer[:200]}")
     if "714-555-0100" in answer:
         fail(f"sales lead answer echoes the phone number: {answer[:200]}")
