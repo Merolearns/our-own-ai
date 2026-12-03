@@ -130,6 +130,31 @@ Deploy runs (Nov 8, 2026, all by API dispatch):
   set the four repo secrets; the custom.cloudflare token is object-scoped
   and cannot create buckets/tokens). Re-dispatch once the secrets are
   set; the smoke test's Scoopy pricing chat is the OOM proof.
+- Run 11 (46628715210, main f75cdd87, Dec 1): FAILED — at the LAST
+  smoke check only. The R2 setup completed via the Cloudflare API
+  (the token on file does carry account-level R2 permission; bucket
+  agent-platform-backups + a bucket-scoped token created, all four
+  BACKUP_R2_* repo secrets set). The container recreated at 4 GB,
+  healthz ok, and every smoke check passed — including the Scoopy
+  pricing chat (the run-8 OOM point) and the full sales section —
+  except the A10 probe: the 21st request got HTTP 200 instead of
+  429. Root cause: 21 slow sequential chat turns span more than the
+  limiter's 300s sliding window on a contended box, so the in-window
+  count never reaches 20. The limiter itself is correct (unit-tested
+  sliding window). Fix (c7b7cb1d): the probe fires 25 concurrent
+  L1-blocked requests (admitted turns return before retrieval, so
+  admissions cluster inside the window at any box speed) and asserts
+  exactly 20 admitted + 5 refused.
+- Run 12 (47142810088, main c7b7cb1d, Dec 3): SUCCESS — green end to
+  end. Healthz ok after ~10s; all 16 smoke checks passed, including
+  the Scoopy pricing chat at the 4 GB limit (the OOM proof), the
+  full sales section (anonymous chat, pricing qualifier, identity,
+  demo disclaimer, lead capture), and the fixed A10 probe (20
+  admitted, then 429, other IPs unaffected). Backup cron installed;
+  disk 20G free. Live-verified firsthand Dec 3: healthz 200 on all
+  three hosts; the sales pricing chat through the public URL answers
+  with the intro-call qualifier. All three agents are live in demo
+  mode (LLM keys still unset — see the launch checklist).
 
 ## 4. One-time Caddy route (parent / SLATE side chat, vps-ops)
 Append `deploy/caddy-snippet` (host `agents.40.160.149.104.nip.io`,
