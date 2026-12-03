@@ -86,8 +86,11 @@ TOOLS = {
     "open_ticket": {
         "description": (
             "Open a callback or quote-follow-up request for a Scoopy Doog "
-            "customer. Use when the customer asks for a call back, wants a "
-            "quote followed up, or has a problem the chat cannot resolve. "
+            "customer. Call this immediately when the customer asks for a "
+            "call back, wants a quote followed up, or has a problem the "
+            "chat cannot resolve — name, phone, and zip are optional; a "
+            "partial request is filed and staff collect the rest on the "
+            "call. Do not wait for complete details before calling. "
             "Staff follow up by phone; nothing is booked or confirmed here."
         ),
         "inputSchema": {

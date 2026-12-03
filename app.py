@@ -48,7 +48,7 @@ HOST_AGENTS = {
     "scoopy.40.160.149.104.nip.io": "scoopy",
     "sales.40.160.149.104.nip.io": "sales",
 }
-AGENT_PROMPTS = {"parcelco": "parcelco.v1", "scoopy": "scoopy.v1", "sales": "sales.v1"}
+AGENT_PROMPTS = {"parcelco": "parcelco.v1", "scoopy": "scoopy.v2", "sales": "sales.v2"}
 # What the pages call each agent. The chat starters live in chat.html and
 # are picked by brand id, so a Scoopy customer never sees Parcelco copy.
 AGENT_BRANDS = {
