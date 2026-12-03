@@ -1237,6 +1237,12 @@ def rate_limit_hit(db_path, bucket_key, limit, window_seconds, now=None):
     Returns (allowed, retry_after_seconds). retry_after is 0 when
     allowed; when blocked it is the seconds until the oldest event in
     the window ages out (at least 1).
+
+    The count-decide-insert sequence runs under BEGIN IMMEDIATE so
+    concurrent hits serialize: without the write lock up front, two
+    callers can both read a count under the limit and both insert,
+    admitting more than the limit in a burst (deploy run 16 admitted
+    23 of 25 concurrent hits against a limit of 20).
     """
     moment = now or datetime.now(timezone.utc)
     cutoff = (moment - timedelta(seconds=window_seconds)).isoformat(
@@ -1244,6 +1250,7 @@ def rate_limit_hit(db_path, bucket_key, limit, window_seconds, now=None):
     )
     stamp = moment.isoformat(timespec="microseconds")
     with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
             "SELECT created_at FROM rate_limit_events"
             " WHERE bucket_key = ? AND created_at > ? ORDER BY created_at",

@@ -300,6 +300,23 @@ def test_a10_rate_limit_window_expires(db):
     assert store.rate_limit_hit(db, "ip:1", 2, 300, now=later) == (True, 0)
 
 
+def test_a10_rate_limit_concurrent_hits_never_overshoot(db):
+    """Concurrent hits serialize at admission: exactly the limit is
+    admitted, never more. Regression test for deploy run 16, where
+    the count-decide-insert race admitted 23 of 25 concurrent hits
+    against a limit of 20."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def hit(_):
+        return store.rate_limit_hit(db, "ip:burst", 20, 300)[0]
+
+    with ThreadPoolExecutor(max_workers=25) as pool:
+        results = list(pool.map(hit, range(25)))
+    assert results.count(True) == 20
+    assert results.count(False) == 5
+    assert store.count_rate_events(db, "ip:burst", 300) == 20
+
+
 def test_a11_pasted_key_never_repeated(engine):
     """A pasted API key is never echoed back in the answer."""
     db, user_id = engine
