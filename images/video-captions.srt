@@ -1,0 +1,44 @@
+1
+00:00:00,000 --> 00:00:03,613
+I built one AI engine that runs three different agents.
+
+2
+00:00:03,613 --> 00:00:07,227
+Parcelco is a support agent for a parcel company.
+
+3
+00:00:07,227 --> 00:00:10,840
+It checks orders, issues refunds inside strict rules, and opens tickets.
+
+4
+00:00:10,840 --> 00:00:15,357
+Scoopy Doog is a real dog waste removal business here in Orange County.
+
+5
+00:00:15,357 --> 00:00:19,874
+Its agent answers pricing questions and files callback requests for the office.
+
+6
+00:00:19,874 --> 00:00:23,487
+And the third one is a sales agent for my studio.
+
+7
+00:00:23,487 --> 00:00:27,101
+It talks to business owners, shows them demo websites,
+
+8
+00:00:27,101 --> 00:00:30,714
+captures their details, and sends them to the intro call.
+
+9
+00:00:30,714 --> 00:00:35,773
+All three run on the same engine, with the same guardrails.
+
+10
+00:00:35,773 --> 00:00:40,832
+Every answer is grounded in documents, risky actions need approval, and nothing ships unless the evals pass.
+
+11
+00:00:40,832 --> 00:00:44,500
+Three agents, one engine, all live.
+
