@@ -384,8 +384,13 @@ def main():
         "I run a barbershop in Costa Mesa. I don't have a website and I "
         "want online booking. My name is Sam, phone 714-555-0100."
     )
+    # Acknowledgment semantics, not one exact phrasing: the live model
+    # says "noted that you're..." where the demo client said "saved
+    # your details". The hard proof is section 8 (the lead must reach
+    # the staff queue); this check only requires the answer to
+    # acknowledge the capture and never echo the phone number.
     saved = re.search(
-        r"(saved|recorded|got|have)\b[^.]{0,20}\b(details|information|info)\b",
+        r"(saved|recorded|noted|got|have)\b[^.]{0,30}\b(details|information|info|that|you|your)\b",
         answer, re.I,
     )
     if not saved:

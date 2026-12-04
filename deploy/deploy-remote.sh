@@ -138,14 +138,25 @@ for i in $(seq 1 24); do
   sleep 5
 done
 gc_site_exists() {
-  docker exec agent-goatcounter goatcounter db show sites 2>/dev/null \
-    | grep -q "$GC_VHOST"
+  # Two probes, either suffices. The CLI listing's exact format is
+  # not assumed (runs 20-21: the vhost grep never matched while the
+  # site demonstrably existed). The HTTP probe is format-free: with
+  # a site configured, / serves the sign-in page; without one it
+  # serves the first-site setup wizard.
+  if docker exec agent-goatcounter goatcounter db show sites 2>/dev/null \
+       | grep -q "$GC_VHOST"; then
+    return 0
+  fi
+  docker exec agent-goatcounter wget -qO- \
+    --header="Host: $GC_VHOST" http://127.0.0.1:8081/ 2>/dev/null \
+    | grep -qiE "sign in|log in"
 }
 if [ "$GC_OK" -ne 1 ]; then
   log "WARNING: agent-goatcounter is not running; analytics pending. Container logs:"
   docker logs --tail 30 agent-goatcounter 2>&1 || true
 elif gc_site_exists; then
   log "goatcounter site already exists"
+  docker exec agent-goatcounter goatcounter db show sites 2>&1 | head -5 || true
   # Run 20 overwrote the admin file with a password its refused
   # create never set, so the file may not match the real admin
   # password. Reset it once (sentinel-gated) so the file is truthful.
