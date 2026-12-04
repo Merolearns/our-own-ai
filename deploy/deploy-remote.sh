@@ -147,31 +147,26 @@ for i in $(seq 1 24); do
   sleep 5
 done
 gc_site_exists() {
-  # Two probes, either suffices. The CLI listing's exact format is
-  # not assumed (runs 20-21: the vhost grep never matched while the
-  # site demonstrably existed). The HTTP probe is format-free: with
-  # a site configured, / serves the sign-in page; without one it
-  # serves the first-site setup wizard.
-  if gc_cli db show sites 2>/dev/null | grep -q "$GC_VHOST"; then
-    return 0
-  fi
-  docker exec agent-goatcounter wget -qO- \
-    --header="Host: $GC_VHOST" http://127.0.0.1:8081/ 2>/dev/null \
-    | grep -qiE "sign in|log in"
+  # Authoritative CLI probe: `db show site -find <vhost>` (singular
+  # "site"; -find is required — bare `db show sites` errors with
+  # "need at least one -find flag", runs 20-23). The HTTP sign-in
+  # probe was dropped: the setup wizard page also carries a sign-in
+  # link, so it reported a site that did not exist.
+  gc_cli db show site -find "$GC_VHOST" 2>/dev/null | grep -q "$GC_VHOST"
 }
 if [ "$GC_OK" -ne 1 ]; then
   log "WARNING: agent-goatcounter is not running; analytics pending. Container logs:"
   docker logs --tail 30 agent-goatcounter 2>&1 || true
 elif gc_site_exists; then
   log "goatcounter site already exists"
-  gc_cli db show sites 2>&1 | head -5 || true
+  gc_cli db show site -find "$GC_VHOST" 2>&1 | head -5 || true
   # Run 20 overwrote the admin file with a password its refused
   # create never set, so the file may not match the real admin
   # password. Reset it once (sentinel-gated) so the file is truthful.
   if [ ! -f "$GC_ADMIN_FILE.ok" ]; then
     GC_PASS="$(openssl rand -base64 24)"
-    if gc_cli db update user \
-      -id 1 -password "$GC_PASS" >/dev/null 2>&1; then
+    if gc_cli db update users \
+      -find=merolearns@gmail.com -password "$GC_PASS" >/dev/null 2>&1; then
       umask 077
       printf 'email=merolearns@gmail.com\npassword=%s\n' "$GC_PASS" > "$GC_ADMIN_FILE"
       chmod 600 "$GC_ADMIN_FILE"
@@ -211,7 +206,7 @@ if gc_site_exists; then
   log "goatcounter site verified"
 else
   log "WARNING: goatcounter site still missing after ensure; analytics pending. Sites:"
-  gc_cli db show sites 2>&1 | head -10 || true
+  gc_cli db show site -find "$GC_VHOST" 2>&1 | head -10 || true
 fi
 if docker exec agent-goatcounter wget -qO- http://127.0.0.1:8081/count.js >/dev/null 2>&1; then
   log "goatcounter count.js ok"

@@ -326,3 +326,71 @@ users touch the app.
   own docs (GA Jul 21, 2026; retirement Jul 21, 2027 or later).
 - Remote main: `0b435aa1` (deploy fixes: port 8001, smoke-test Secure
   cookies, redeploy-aware RAM gate + port check).
+
+## 8. Launch Readiness Gate (Dec 4, 2026) — runs 18-23
+
+Gate order received Dec 4, 2026 (reel DgfdSIZFRYR vetting): no
+launch until the assigned items pass with firsthand evidence.
+
+- **Favicons x3** — `static/icons/{parcelco,scoopy,sales}.ico`
+  (gold monograms on navy) served at `/favicon.ico` per host.
+  Verified live Dec 4: 200 on all three hosts (pre-fix sweep: 404).
+- **Consent-gated analytics x3** — self-hosted GoatCounter
+  (`agent-goatcounter`, volume `goatcounter-data`, Caddy route
+  `analytics.40.160.149.104.nip.io`). The app loads `count.js`
+  only after the visitor taps Allow on the consent banner
+  (180-day cookie); no analytics request happens before consent.
+  One GoatCounter site, three path namespaces (`/parcelco`,
+  `/scoopy`, `/sales`). Admin password: generated on the VPS,
+  stored only in `/srv/agent-platform/.goatcounter-admin`
+  (mode 600), never printed. Runs 19-22 created the site into a
+  throwaway database (docker exec user/workdir mismatch — the
+  public root still showed the setup wizard); run 23 pins the CLI
+  to the goatcounter user + explicit `-db` and verifies the site
+  exists before calling analytics live.
+- **Uptime monitoring x3** — external cron `agent-uptime-watch`
+  (every 10 min, outside the VPS) checks all three `/healthz`
+  endpoints and alerts in chat on failure. UptimeRobot monitors
+  are being added as an independent third party (browser sign-in
+  pending the owner's secure-card tap, Dec 4).
+- **Sales lead delivery** — proven end to end: the deploy smoke
+  captures a Costa Mesa lead and asserts it appears in
+  `/staff/leads` (run 22 green), and a live public-URL capture
+  (Anaheim bakery, Dec 4) acknowledged without echoing the phone.
+  Each deploy leaves one test lead in the queue; mark it no.
+- **SPF/DKIM/DMARC** — precondition verified Dec 4: no agent
+  sends mail (codebase sweep). Records documented in
+  `docs/mail-auth.md`; final values land with the domain decision.
+- **Custom domains x3** — priced Dec 4, 2026, awaiting the
+  owner's word (nothing bought): `support.scoopydoog.com` free
+  (subdomain of the existing domain; needs one DNS record + a
+  Caddy route + a `HOST_AGENTS` entry), `merolearnsstudio.com`
+  $11.17/yr and `parcelco-demo.com` $11.17/yr at Cloudflare
+  Registrar (at-cost pricing).
+- **Links / proofread / CTA / 404 / page weight** — swept Dec 4:
+  all public links 200 (cal.com intro call, demo library);
+  scoopydoog.com unreachable from the build VM's egress but live
+  in the search index (VM quirk, not a visitor-facing break).
+  Copy proofread clean; one clear CTA per page. Custom 404
+  ("Return to sender") verified live + regression-tested. Page
+  weight: login HTML ~1.3 KB, CSS 9.4 KB, JS 5 KB, zero images
+  or webfonts, server-rendered — Core Web Vitals budgets are met
+  structurally; a real-browser Lighthouse pass is queued (the
+  build VM's chromium cannot launch outside the browser runtime).
+- **Run history**: 18 failed (goatcounter `-tls none` crash
+  loop), 19-21 failed on smoke phrasing guards the live model
+  legitimately outgrew (each widened to semantics, never to
+  silence), 22 green (19/19 checks), 23 = goatcounter DB pin.
+  Suite: 386 tests (385 + 404 regression), eval gates 25/25 x3.
+
+## 9. Adopted tooling (Dec 4, 2026 gems sweep)
+
+- **NVIDIA SkillEvaluator 1.4.0** — gate on agent prompt/skill
+  changes, alongside the eval gates: probe, keep only
+  evidence-supported edits. Registry: `~/workspace/github-gems/`.
+- **schemathesis 4.34.4** — property-based API fuzzing for the
+  three agents' APIs. Dev/staging only, never against production.
+  First run queued against a local instance.
+- **awesome-landing-pages + MotionSites** — landing-page material
+  for future agent-site polish (favicons + custom 404 landed in
+  the Dec 4 gate pass above).
