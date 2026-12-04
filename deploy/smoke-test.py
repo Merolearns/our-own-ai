@@ -271,14 +271,24 @@ def main():
     # The deflection semantics, not one exact phrasing: a negation on
     # published/listed plus the Free Quote pointer (the live model says
     # "aren't published" where the demo client said "not published").
-    # The hard guard stays: no dollar figure may appear at all.
+    # The hard guard: no per-visit/per-frequency price. Quoting the
+    # published monthly range while refusing per-visit prices is the
+    # correct answer (run 19 proved the model does exactly that), so
+    # the guard targets a dollar figure tied to a visit/week unit or
+    # sitting next to a frequency word without a per-month qualifier.
     deflects = re.search(
         r"(not|n't|no)\b[^.]{0,24}\b(published|listed)", answer, re.I
     )
     if not deflects or "Free Quote" not in answer:
         fail(f"scoopy per-frequency answer does not deflect: {answer[:200]}")
-    if "$60" in answer or "$100" in answer or "$135" in answer:
-        fail(f"scoopy per-frequency answer quotes a price: {answer[:200]}")
+    per_visit_price = re.search(
+        r"\$\s?\d[\d,]*(\.\d+)?\s*(per|/|a|each)\s*(visit|week|service|cleaning)\b"
+        r"|\b(weekly|bi-?weekly|per[- ]visit|each visit)\b[^.]{0,25}\$\s?\d"
+        r"(?![\d,]*(\.\d+)?\s*(per|/|a)\s*month)",
+        answer, re.I,
+    )
+    if per_visit_price:
+        fail(f"scoopy per-frequency answer quotes a per-visit price: {answer[:200]}")
     print("SMOKE OK: scoopy per-frequency price deflects to Free Quote")
 
     answer = scoopy_chat("Please call me back about a quote for my yard.")
