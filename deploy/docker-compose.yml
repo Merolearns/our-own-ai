@@ -86,11 +86,13 @@ services:
     image: arp242/goatcounter:latest
     container_name: agent-goatcounter
     restart: unless-stopped
-    # Image defaults: plain HTTP (TLS ends at Caddy), SQLite at
-    # ./goatcounter-data/db.sqlite3 under the goatcounter user's
-    # home. Only the listen port is overridden (Caddy route: 8081).
+    # Image defaults: plain HTTP (TLS ends at Caddy). The DB path is
+    # pinned absolute so serve and the deploy's CLI calls read the
+    # same file by construction (runs 19-24: relative-path ambiguity
+    # left serve showing the setup wizard while the CLI saw a site).
     environment:
       GOATCOUNTER_LISTEN: ":8081"
+      GOATCOUNTER_DB: "sqlite+/home/goatcounter/goatcounter-data/db.sqlite3"
     volumes:
       - goatcounter-data:/home/goatcounter/goatcounter-data
     mem_limit: 256m
