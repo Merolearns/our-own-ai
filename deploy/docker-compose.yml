@@ -57,6 +57,10 @@ services:
       - "127.0.0.1:8001:8000"
     env_file:
       - /srv/agent-platform/.env
+    environment:
+      # Consent-gated analytics (self-hosted GoatCounter below). The
+      # count script loads only after a visitor allows it.
+      ANALYTICS_URL: https://analytics.40.160.149.104.nip.io
     volumes:
       # All durable state (SQLite DB + fastembed model cache) lives here.
       - agent-data:/data
@@ -74,5 +78,22 @@ services:
       retries: 3
       start_period: 120s
 
+  # Consent-gated analytics (Launch Readiness Gate, Dec 4, 2026).
+  # Self-hosted GoatCounter: counts page views only after a visitor
+  # clicks Allow (see templates/base.html). Tiny footprint; its own
+  # volume; reached through the Caddy analytics route, never directly.
+  goatcounter:
+    image: arp242/goatcounter:latest
+    container_name: agent-goatcounter
+    restart: unless-stopped
+    command: ["serve", "-listen", ":8081", "-tls", "none",
+              "-db", "sqlite3+/goatcounter-data/goatcounter.sqlite3",
+              "-automigrate"]
+    volumes:
+      - goatcounter-data:/goatcounter-data
+    mem_limit: 256m
+    cpus: 0.25
+
 volumes:
   agent-data:
+  goatcounter-data:

@@ -430,6 +430,42 @@ def main():
         fail(f"A10 probe different IP after trip: HTTP {status}")
     print("SMOKE OK: A10 rate limit admits 20 per IP then 429 (other IPs unaffected)")
 
+    # 8. Launch Readiness Gate (Dec 4, 2026): favicons on all three
+    # hosts, consent-gated analytics markup, and lead delivery proven
+    # end to end (the lead captured above must reach the staff queue).
+    for host in ("agents.40.160.149.104.nip.io", scoopy_host, sales_host):
+        status, _body = host_request("GET", "/favicon.ico", host)
+        if status != 200:
+            fail(f"favicon on {host}: HTTP {status}")
+    print("SMOKE OK: favicon serves 200 on all three hosts")
+
+    if "consent-banner" not in sales_page or "Nothing is tracked until you allow it" not in sales_page:
+        fail("sales page lacks the analytics consent banner")
+    if 'src="https://analytics.40.160.149.104.nip.io/count.js"' in sales_page:
+        fail("sales page loads the analytics script before consent")
+    print("SMOKE OK: analytics is consent-gated (banner present, script not pre-loaded)")
+
+    staff_password = env.get("DEMO_STAFF_PASSWORD")
+    if not staff_password:
+        fail("DEMO_STAFF_PASSWORD not set in the VPS .env")
+    login_page = get("/login")
+    match = re.search(r'name="csrf_token" value="([^"]+)"', login_page)
+    if not match:
+        fail("staff login page has no csrf_token field")
+    status, _ = post(
+        "/login",
+        urllib.parse.urlencode(
+            {"username": "staff", "password": staff_password, "csrf_token": match.group(1)}
+        ).encode("utf-8"),
+        {"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    if status not in (200, 302):
+        fail(f"login as staff: HTTP {status}")
+    leads_page = get("/staff/leads")
+    if "Costa Mesa" not in leads_page:
+        fail("staff lead queue does not show the captured Costa Mesa lead")
+    print("SMOKE OK: captured lead delivered to the staff queue")
+
     print("SMOKE OK: all checks passed")
 
 

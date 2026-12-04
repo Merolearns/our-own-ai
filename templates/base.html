@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <title>{% block title %}{% endblock %} | {{ brand.title }}</title>
+  <link rel="icon" href="{{ url_for('favicon') }}" type="image/x-icon">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
@@ -40,5 +41,52 @@
     </main>
   </div>
   {% block scripts %}{% endblock %}
+  {% if analytics_url %}
+  <div class="consent-banner" id="consent-banner" hidden>
+    <p>We count visits to improve this service. Nothing is tracked until you allow it.</p>
+    <div class="consent-actions">
+      <button type="button" id="consent-allow">Allow</button>
+      <button type="button" id="consent-deny" class="quiet">No thanks</button>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var KEY = "analytics_consent";
+      function choice() {
+        var m = document.cookie.match(new RegExp("(?:^|; )" + KEY + "=([^;]*)"));
+        return m ? m[1] : null;
+      }
+      function remember(value) {
+        document.cookie = KEY + "=" + value + "; max-age=15552000; path=/; SameSite=Lax";
+      }
+      function loadAnalytics() {
+        window.goatcounter = {
+          path: function (p) { return "/{{ agent_key }}" + p; }
+        };
+        var s = document.createElement("script");
+        s.async = true;
+        s.src = "{{ analytics_url }}/count.js";
+        s.setAttribute("data-goatcounter", "{{ analytics_url }}/count");
+        document.body.appendChild(s);
+      }
+      var banner = document.getElementById("consent-banner");
+      var current = choice();
+      if (current === "granted") {
+        loadAnalytics();
+      } else if (current !== "denied") {
+        banner.hidden = false;
+        document.getElementById("consent-allow").addEventListener("click", function () {
+          remember("granted");
+          banner.hidden = true;
+          loadAnalytics();
+        });
+        document.getElementById("consent-deny").addEventListener("click", function () {
+          remember("denied");
+          banner.hidden = true;
+        });
+      }
+    })();
+  </script>
+  {% endif %}
 </body>
 </html>

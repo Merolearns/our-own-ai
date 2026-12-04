@@ -453,6 +453,42 @@ def test_csp_header(alice):
     assert "default-src 'self'" in alice.get("/login").headers["Content-Security-Policy"]
 
 
+def test_custom_404_page(web):
+    response = web.test_client().get("/no-such-page-xyz")
+    assert response.status_code == 404
+    body = response.get_data(as_text=True)
+    assert "Return to sender" in body
+    assert "Go to chat" in body
+    assert "Error 404" in body
+
+
+def test_favicon_serves_per_agent_icon(web):
+    client = web.test_client()
+    for host in ("agents.40.160.149.104.nip.io", "scoopy.40.160.149.104.nip.io", "sales.40.160.149.104.nip.io"):
+        response = client.get("/favicon.ico", headers={"Host": host})
+        assert response.status_code == 200
+        assert response.mimetype == "image/x-icon"
+        assert len(response.data) > 100
+
+
+def test_analytics_off_by_default(alice):
+    page = alice.get("/login").get_data(as_text=True)
+    assert "consent-banner" not in page
+    assert "count.js" not in page
+
+
+def test_analytics_consent_gated_when_configured(alice, monkeypatch):
+    monkeypatch.setattr(agent_app, "ANALYTICS_URL", "https://analytics.example.test")
+    page = alice.get("/login").get_data(as_text=True)
+    assert "consent-banner" in page
+    assert "Nothing is tracked until you allow it" in page
+    # The count script is injected by JS only after consent; the raw
+    # HTML must not carry a pre-loaded script tag for it.
+    assert 'src="https://analytics.example.test/count.js"' not in page
+    csp = alice.get("/login").headers["Content-Security-Policy"]
+    assert "script-src 'self' https://analytics.example.test" in csp
+
+
 def test_feedback_down_deletes_cached_answer(alice, web):
     question = "How long does Parcelco Express take to deliver?"
     chat(alice, question)

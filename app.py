@@ -17,6 +17,7 @@ from flask import (
     redirect,
     render_template,
     request,
+    send_from_directory,
     session,
     url_for,
 )
@@ -38,6 +39,9 @@ log = logging.getLogger(__name__)
 
 ROOT = Path(__file__).parent
 PROMPTS_DIR = ROOT / "config" / "prompts"
+# Self-hosted, consent-gated analytics (GoatCounter). Empty = off:
+# no banner, no script, CSP unchanged. Set in the deploy compose.
+ANALYTICS_URL = os.environ.get("ANALYTICS_URL", "").rstrip("/")
 
 # One process serves every agent; the request Host header picks which one.
 # The model loads once, the agent switch is cheap (prompt + tools + corpus
@@ -666,9 +670,21 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
 
     @app.after_request
     def security_headers(response):
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        csp = (
+            "default-src 'self'; form-action 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'"
         )
+        if ANALYTICS_URL:
+            # Consent-gated analytics (self-hosted GoatCounter): the
+            # count script and its beacon load only after the visitor
+            # allows them; the origin is named here so CSP permits
+            # exactly that host and nothing else.
+            csp += (
+                f"; script-src 'self' {ANALYTICS_URL}"
+                f"; connect-src 'self' {ANALYTICS_URL}"
+                f"; img-src 'self' {ANALYTICS_URL}"
+            )
+        response.headers["Content-Security-Policy"] = csp
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         return response
@@ -681,7 +697,19 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
             "from_json": json.loads,
             "brand": AGENT_BRANDS[resolve_agent(request.host)],
             "google_oauth": google_oauth is not None,
+            "analytics_url": ANALYTICS_URL,
+            "agent_key": resolve_agent(request.host),
         }
+
+    @app.get("/favicon.ico")
+    def favicon():
+        agent = resolve_agent(request.host)
+        response = send_from_directory(
+            ROOT / "static" / "icons", f"{agent}.ico",
+            mimetype="image/x-icon",
+        )
+        response.headers["Cache-Control"] = "public, max-age=86400"
+        return response
 
     @app.errorhandler(403)
     def forbidden(_error):

@@ -119,6 +119,38 @@ if [ "$HEALTH_OK" -ne 1 ]; then
   exit 1
 fi
 
+# --- 3b. Analytics (GoatCounter) site ensure --------------------------------
+# The goatcounter service starts with compose. Its site + admin user are
+# created once: the admin password is generated here, stored only in a
+# 600 file on the VPS, and never printed. Re-running is a no-op once the
+# site exists. The dashboard password can be reset by recreating the user
+# (see deploy/CHECKLIST.md).
+GC_ADMIN_FILE="$APP_DIR/.goatcounter-admin"
+if docker exec agent-goatcounter goatcounter db show sites \
+     -db "sqlite3+/goatcounter-data/goatcounter.sqlite3" 2>/dev/null \
+     | grep -q "analytics.40.160.149.104.nip.io"; then
+  log "goatcounter site already exists"
+else
+  log "creating goatcounter site (first install)"
+  umask 077
+  GC_PASS="$(openssl rand -base64 24)"
+  printf 'email=merolearns@gmail.com\npassword=%s\n' "$GC_PASS" > "$GC_ADMIN_FILE"
+  chmod 600 "$GC_ADMIN_FILE"
+  docker exec agent-goatcounter goatcounter db create site \
+    -db "sqlite3+/goatcounter-data/goatcounter.sqlite3" \
+    -vhost "analytics.40.160.149.104.nip.io" \
+    -user.email "merolearns@gmail.com" \
+    -password "$GC_PASS" >/dev/null
+  unset GC_PASS
+  log "goatcounter site created (admin password in $GC_ADMIN_FILE, mode 600)"
+fi
+# The count script must answer before we call analytics live.
+if docker exec agent-goatcounter wget -qO- http://127.0.0.1:8081/count.js >/dev/null 2>&1; then
+  log "goatcounter count.js ok"
+else
+  log "WARNING: goatcounter count.js not answering yet (site may need a restart to load)"
+fi
+
 # --- 4. End-to-end smoke ------------------------------------------------------
 log "running smoke test (login + refund-policy question)"
 python3 "$REPO_DIR/deploy/smoke-test.py"
