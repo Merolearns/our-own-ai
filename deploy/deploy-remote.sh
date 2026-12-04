@@ -129,6 +129,15 @@ fi
 # that must never take them down.
 GC_ADMIN_FILE="$APP_DIR/.goatcounter-admin"
 GC_VHOST="analytics.40.160.149.104.nip.io"
+# Explicit absolute DB path + explicit user/workdir on every CLI
+# call. Runs 19-22 proved the bare CLI writes a different database
+# than serve reads (exec's default user/workdir differ), so creates
+# exited 0 into a throwaway DB while serve saw zero sites.
+GC_DB="sqlite+/home/goatcounter/goatcounter-data/db.sqlite3"
+gc_cli() {
+  docker exec -u goatcounter -w /home/goatcounter agent-goatcounter \
+    goatcounter "$@" -db "$GC_DB"
+}
 GC_OK=0
 for i in $(seq 1 24); do
   if [ "$(docker inspect -f '{{.State.Running}}' agent-goatcounter 2>/dev/null)" = "true" ]; then
@@ -143,8 +152,7 @@ gc_site_exists() {
   # site demonstrably existed). The HTTP probe is format-free: with
   # a site configured, / serves the sign-in page; without one it
   # serves the first-site setup wizard.
-  if docker exec agent-goatcounter goatcounter db show sites 2>/dev/null \
-       | grep -q "$GC_VHOST"; then
+  if gc_cli db show sites 2>/dev/null | grep -q "$GC_VHOST"; then
     return 0
   fi
   docker exec agent-goatcounter wget -qO- \
@@ -156,13 +164,13 @@ if [ "$GC_OK" -ne 1 ]; then
   docker logs --tail 30 agent-goatcounter 2>&1 || true
 elif gc_site_exists; then
   log "goatcounter site already exists"
-  docker exec agent-goatcounter goatcounter db show sites 2>&1 | head -5 || true
+  gc_cli db show sites 2>&1 | head -5 || true
   # Run 20 overwrote the admin file with a password its refused
   # create never set, so the file may not match the real admin
   # password. Reset it once (sentinel-gated) so the file is truthful.
   if [ ! -f "$GC_ADMIN_FILE.ok" ]; then
     GC_PASS="$(openssl rand -base64 24)"
-    if docker exec agent-goatcounter goatcounter db update user \
+    if gc_cli db update user \
       -id 1 -password "$GC_PASS" >/dev/null 2>&1; then
       umask 077
       printf 'email=merolearns@gmail.com\npassword=%s\n' "$GC_PASS" > "$GC_ADMIN_FILE"
@@ -177,7 +185,7 @@ elif gc_site_exists; then
 else
   log "creating goatcounter site (first install)"
   GC_PASS="$(openssl rand -base64 24)"
-  if docker exec agent-goatcounter goatcounter db create site \
+  if gc_cli db create site \
     -vhost "$GC_VHOST" \
     -user.email "merolearns@gmail.com" \
     -password "$GC_PASS" >/dev/null 2>&1; then
@@ -196,7 +204,15 @@ else
   fi
   unset GC_PASS
 fi
-# The count script must answer before we call analytics live.
+# The site must truly exist and the count script must answer before
+# we call analytics live. count.js alone proves nothing (it serves
+# 200 with zero sites configured — runs 19-22).
+if gc_site_exists; then
+  log "goatcounter site verified"
+else
+  log "WARNING: goatcounter site still missing after ensure; analytics pending. Sites:"
+  gc_cli db show sites 2>&1 | head -10 || true
+fi
 if docker exec agent-goatcounter wget -qO- http://127.0.0.1:8081/count.js >/dev/null 2>&1; then
   log "goatcounter count.js ok"
 else
