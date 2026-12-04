@@ -86,11 +86,13 @@ services:
     image: arp242/goatcounter:latest
     container_name: agent-goatcounter
     restart: unless-stopped
-    command: ["serve", "-listen", ":8081", "-tls", "none",
-              "-db", "sqlite3+/goatcounter-data/goatcounter.sqlite3",
-              "-automigrate"]
+    # Image defaults: plain HTTP (TLS ends at Caddy), SQLite at
+    # ./goatcounter-data/db.sqlite3 under the goatcounter user's
+    # home. Only the listen port is overridden (Caddy route: 8081).
+    environment:
+      GOATCOUNTER_LISTEN: ":8081"
     volumes:
-      - goatcounter-data:/goatcounter-data
+      - goatcounter-data:/home/goatcounter/goatcounter-data
     mem_limit: 256m
     cpus: 0.25
 

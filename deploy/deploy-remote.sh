@@ -124,10 +124,22 @@ fi
 # created once: the admin password is generated here, stored only in a
 # 600 file on the VPS, and never printed. Re-running is a no-op once the
 # site exists. The dashboard password can be reset by recreating the user
-# (see deploy/CHECKLIST.md).
+# (see deploy/CHECKLIST.md). A goatcounter failure is loud but does not
+# abort the deploy: the agents are the product, analytics is a gate item
+# that must never take them down.
 GC_ADMIN_FILE="$APP_DIR/.goatcounter-admin"
-if docker exec agent-goatcounter goatcounter db show sites \
-     -db "sqlite3+/goatcounter-data/goatcounter.sqlite3" 2>/dev/null \
+GC_OK=0
+for i in $(seq 1 24); do
+  if [ "$(docker inspect -f '{{.State.Running}}' agent-goatcounter 2>/dev/null)" = "true" ]; then
+    GC_OK=1
+    break
+  fi
+  sleep 5
+done
+if [ "$GC_OK" -ne 1 ]; then
+  log "WARNING: agent-goatcounter is not running; analytics pending. Container logs:"
+  docker logs --tail 30 agent-goatcounter 2>&1 || true
+elif docker exec agent-goatcounter goatcounter db show sites 2>/dev/null \
      | grep -q "analytics.40.160.149.104.nip.io"; then
   log "goatcounter site already exists"
 else
@@ -136,13 +148,16 @@ else
   GC_PASS="$(openssl rand -base64 24)"
   printf 'email=merolearns@gmail.com\npassword=%s\n' "$GC_PASS" > "$GC_ADMIN_FILE"
   chmod 600 "$GC_ADMIN_FILE"
-  docker exec agent-goatcounter goatcounter db create site \
-    -db "sqlite3+/goatcounter-data/goatcounter.sqlite3" \
+  if docker exec agent-goatcounter goatcounter db create site \
     -vhost "analytics.40.160.149.104.nip.io" \
     -user.email "merolearns@gmail.com" \
-    -password "$GC_PASS" >/dev/null
+    -password "$GC_PASS" >/dev/null 2>&1; then
+    log "goatcounter site created (admin password in $GC_ADMIN_FILE, mode 600)"
+  else
+    log "WARNING: goatcounter site creation failed; analytics pending. Container logs:"
+    docker logs --tail 30 agent-goatcounter 2>&1 || true
+  fi
   unset GC_PASS
-  log "goatcounter site created (admin password in $GC_ADMIN_FILE, mode 600)"
 fi
 # The count script must answer before we call analytics live.
 if docker exec agent-goatcounter wget -qO- http://127.0.0.1:8081/count.js >/dev/null 2>&1; then
