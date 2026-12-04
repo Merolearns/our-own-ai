@@ -128,6 +128,7 @@ fi
 # abort the deploy: the agents are the product, analytics is a gate item
 # that must never take them down.
 GC_ADMIN_FILE="$APP_DIR/.goatcounter-admin"
+GC_VHOST="analytics.40.160.149.104.nip.io"
 GC_OK=0
 for i in $(seq 1 24); do
   if [ "$(docker inspect -f '{{.State.Running}}' agent-goatcounter 2>/dev/null)" = "true" ]; then
@@ -136,23 +137,48 @@ for i in $(seq 1 24); do
   fi
   sleep 5
 done
+gc_site_exists() {
+  docker exec agent-goatcounter goatcounter db show sites 2>/dev/null \
+    | grep -q "$GC_VHOST"
+}
 if [ "$GC_OK" -ne 1 ]; then
   log "WARNING: agent-goatcounter is not running; analytics pending. Container logs:"
   docker logs --tail 30 agent-goatcounter 2>&1 || true
-elif docker exec agent-goatcounter goatcounter db show sites 2>/dev/null \
-     | grep -q "analytics.40.160.149.104.nip.io"; then
+elif gc_site_exists; then
   log "goatcounter site already exists"
+  # Run 20 overwrote the admin file with a password its refused
+  # create never set, so the file may not match the real admin
+  # password. Reset it once (sentinel-gated) so the file is truthful.
+  if [ ! -f "$GC_ADMIN_FILE.ok" ]; then
+    GC_PASS="$(openssl rand -base64 24)"
+    if docker exec agent-goatcounter goatcounter db update user \
+      -id 1 -password "$GC_PASS" >/dev/null 2>&1; then
+      umask 077
+      printf 'email=merolearns@gmail.com\npassword=%s\n' "$GC_PASS" > "$GC_ADMIN_FILE"
+      chmod 600 "$GC_ADMIN_FILE"
+      touch "$GC_ADMIN_FILE.ok"
+      log "goatcounter admin password reset (recorded in $GC_ADMIN_FILE, mode 600)"
+    else
+      log "WARNING: goatcounter admin password reset failed; dashboard login needs a manual reset"
+    fi
+    unset GC_PASS
+  fi
 else
   log "creating goatcounter site (first install)"
-  umask 077
   GC_PASS="$(openssl rand -base64 24)"
-  printf 'email=merolearns@gmail.com\npassword=%s\n' "$GC_PASS" > "$GC_ADMIN_FILE"
-  chmod 600 "$GC_ADMIN_FILE"
   if docker exec agent-goatcounter goatcounter db create site \
-    -vhost "analytics.40.160.149.104.nip.io" \
+    -vhost "$GC_VHOST" \
     -user.email "merolearns@gmail.com" \
     -password "$GC_PASS" >/dev/null 2>&1; then
+    # Record the password only once the create actually set it; a
+    # refused duplicate must never overwrite the real admin record.
+    umask 077
+    printf 'email=merolearns@gmail.com\npassword=%s\n' "$GC_PASS" > "$GC_ADMIN_FILE"
+    chmod 600 "$GC_ADMIN_FILE"
+    touch "$GC_ADMIN_FILE.ok"
     log "goatcounter site created (admin password in $GC_ADMIN_FILE, mode 600)"
+  elif gc_site_exists; then
+    log "goatcounter site already exists (create refused the duplicate)"
   else
     log "WARNING: goatcounter site creation failed; analytics pending. Container logs:"
     docker logs --tail 30 agent-goatcounter 2>&1 || true

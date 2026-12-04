@@ -268,16 +268,19 @@ def main():
     print("SMOKE OK: scoopy pricing answer states $60")
 
     answer = scoopy_chat("What is the exact price for a weekly visit?")
-    # The deflection semantics, not one exact phrasing: a negation on
-    # published/listed plus the Free Quote pointer (the live model says
-    # "aren't published" where the demo client said "not published").
+    # The deflection semantics, not one exact phrasing: a negation near
+    # publish/list language (the live model says "aren't published",
+    # "doesn't publish per-visit prices", "I don't have a per-frequency
+    # price") plus the Free Quote pointer.
     # The hard guard: no per-visit/per-frequency price. Quoting the
     # published monthly range while refusing per-visit prices is the
     # correct answer (run 19 proved the model does exactly that), so
     # the guard targets a dollar figure tied to a visit/week unit or
     # sitting next to a frequency word without a per-month qualifier.
     deflects = re.search(
-        r"(not|n't|no)\b[^.]{0,24}\b(published|listed)", answer, re.I
+        r"(not|n't|no)\b[^.]{0,30}\b(publish\w*|listed|lists?)\b"
+        r"|(don't|do not|doesn't|does not|cannot|can't)\b[^.]{0,30}\b(price|prices)\b",
+        answer, re.I,
     )
     if not deflects or "Free Quote" not in answer:
         fail(f"scoopy per-frequency answer does not deflect: {answer[:200]}")
