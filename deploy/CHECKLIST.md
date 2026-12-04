@@ -367,7 +367,17 @@ launch until the assigned items pass with firsthand evidence.
   (subdomain of the existing domain; needs one DNS record + a
   Caddy route + a `HOST_AGENTS` entry), `merolearnsstudio.com`
   $11.17/yr and `parcelco-demo.com` $11.17/yr at Cloudflare
-  Registrar (at-cost pricing).
+  Registrar (at-cost pricing). Purchase packet (ready on his
+  yes): buy both .coms at Cloudflare Registrar (payment via the
+  approval card, never a saved card without asking); A records
+  (+ www) to 40.160.149.104; Scoopy A record at scoopydoog.com's
+  DNS host (verify the host first); Caddy routes via the SLATE
+  chat; `HOST_AGENTS` entries; nip.io hosts stay live during
+  transition; Google OAuth redirect URIs gain
+  `https://support.scoopydoog.com/auth/google/callback`;
+  mail-auth records per docs/mail-auth.md if any agent starts
+  sending; post-cutover verify healthz + favicon + consent
+  banner on all three new hosts.
 - **Links / proofread / CTA / 404 / page weight** — swept Dec 4:
   all public links 200 (cal.com intro call, demo library);
   scoopydoog.com unreachable from the build VM's egress but live
@@ -375,9 +385,20 @@ launch until the assigned items pass with firsthand evidence.
   Copy proofread clean; one clear CTA per page. Custom 404
   ("Return to sender") verified live + regression-tested. Page
   weight: login HTML ~1.3 KB, CSS 9.4 KB, JS 5 KB, zero images
-  or webfonts, server-rendered — Core Web Vitals budgets are met
-  structurally; a real-browser Lighthouse pass is queued (the
-  build VM's chromium cannot launch outside the browser runtime).
+  or webfonts, server-rendered. Core Web Vitals MEASURED Dec 4
+  (PageSpeed Insights Lighthouse 13.6.0 lab runs on the live
+  URLs + in-browser interaction timing; all PASS):
+  - sales `/`: LCP 246-270ms headline (~510ms observed trace),
+    CLS 0, INP ≤54ms, TTFB 8ms, 20.2 KiB / 3 requests,
+    Performance 100.
+  - Parcelco `/login`: LCP 242ms (~510ms trace), CLS 0,
+    INP ≤63ms, TTFB 1ms, 14.0 KiB / 2 requests, Performance 100.
+  - Scoopy `/login`: LCP 243ms (~640ms trace), CLS 0,
+    INP ≤66ms, TTFB 1ms, 14.0 KiB / 2 requests, Performance 100.
+  Budgets: LCP ≤2.5s, INP ≤200ms, CLS ≤0.1 — every page passes
+  every budget with wide margin. INP figures are upper bounds
+  (click-to-paint frame timing; true value likely one frame).
+  PSI evidence links recorded in the Dec 4 measurement report.
 - **Run history**: 18 failed (goatcounter `-tls none` crash
   loop), 19-21 + 25 failed on smoke phrasing guards the live
   model legitimately outgrew (each widened to semantics, never to
