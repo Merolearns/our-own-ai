@@ -202,9 +202,12 @@ fi
 # The site must truly exist and the count script must answer before
 # we call analytics live. count.js alone proves nothing (it serves
 # 200 with zero sites configured — runs 19-22). Serve loads its
-# site list at startup, so restart it after any create/reset, then
-# verify over HTTP with the real Host header: a configured site
-# sends / to the sign-in page; the setup wizard means no site.
+# site list at startup, so restart it after any create/reset.
+# Note: GoatCounter 2.x serves its sign-in form at /user/new, and /
+# redirects there for logged-out visitors — that redirect is the
+# healthy state, not a setup wizard (verified firsthand Dec 4:
+# /user/new carries the email+password sign-in form, the site is
+# active, and /count records hits).
 docker restart agent-goatcounter >/dev/null 2>&1 || true
 for i in $(seq 1 12); do
   if docker exec agent-goatcounter wget -qO- http://127.0.0.1:8081/count.js >/dev/null 2>&1; then
@@ -212,15 +215,11 @@ for i in $(seq 1 12); do
   fi
   sleep 5
 done
-GC_HOME_HEADERS="$(docker exec agent-goatcounter wget -S -O /dev/null \
-  --header="Host: $GC_VHOST" http://127.0.0.1:8081/ 2>&1 || true)"
-if printf '%s' "$GC_HOME_HEADERS" | grep -qi "user/new"; then
-  log "WARNING: goatcounter still serves the setup wizard; analytics pending. Sites:"
-  gc_cli db show site -find "$GC_VHOST" 2>&1 | head -10 || true
-elif gc_site_exists; then
-  log "goatcounter site verified (serve answers for $GC_VHOST)"
+if gc_site_exists; then
+  log "goatcounter site verified"
 else
-  log "WARNING: goatcounter site missing after ensure; analytics pending"
+  log "WARNING: goatcounter site missing after ensure; analytics pending. Sites:"
+  gc_cli db show site -find "$GC_VHOST" 2>&1 | head -10 || true
 fi
 if docker exec agent-goatcounter wget -qO- http://127.0.0.1:8081/count.js >/dev/null 2>&1; then
   log "goatcounter count.js ok"

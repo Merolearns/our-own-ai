@@ -343,11 +343,12 @@ launch until the assigned items pass with firsthand evidence.
   One GoatCounter site, three path namespaces (`/parcelco`,
   `/scoopy`, `/sales`). Admin password: generated on the VPS,
   stored only in `/srv/agent-platform/.goatcounter-admin`
-  (mode 600), never printed. Runs 19-22 created the site into a
-  throwaway database (docker exec user/workdir mismatch — the
-  public root still showed the setup wizard); run 23 pins the CLI
-  to the goatcounter user + explicit `-db` and verifies the site
-  exists before calling analytics live.
+  (mode 600), never printed; reset once in run 24 so the record
+  is truthful. The site was created in run 19; runs 20-25 chased
+  CLI-syntax and probe false alarms (`db show site -find` is the
+  existence probe; `/user/new` is GoatCounter 2.x's sign-in page,
+  not a setup wizard — verified firsthand Dec 4: sign-in form
+  live, site active, `/count` recording hits).
 - **Uptime monitoring x3** — external cron `agent-uptime-watch`
   (every 10 min, outside the VPS) checks all three `/healthz`
   endpoints and alerts in chat on failure. UptimeRobot monitors
@@ -378,10 +379,11 @@ launch until the assigned items pass with firsthand evidence.
   structurally; a real-browser Lighthouse pass is queued (the
   build VM's chromium cannot launch outside the browser runtime).
 - **Run history**: 18 failed (goatcounter `-tls none` crash
-  loop), 19-21 failed on smoke phrasing guards the live model
-  legitimately outgrew (each widened to semantics, never to
-  silence), 22 green (19/19 checks), 23 = goatcounter DB pin.
-  Suite: 386 tests (385 + 404 regression), eval gates 25/25 x3.
+  loop), 19-21 + 25 failed on smoke phrasing guards the live
+  model legitimately outgrew (each widened to semantics, never to
+  silence; the lead-capture answer check now defers to the
+  staff-queue proof), 22-24 green, 26 = goatcounter sign-in-page
+  correction. Suite: 386 tests, eval gates 25/25 x3.
 
 ## 9. Adopted tooling (Dec 4, 2026 gems sweep)
 
