@@ -349,11 +349,18 @@ launch until the assigned items pass with firsthand evidence.
   existence probe; `/user/new` is GoatCounter 2.x's sign-in page,
   not a setup wizard — verified firsthand Dec 4: sign-in form
   live, site active, `/count` recording hits).
-- **Uptime monitoring x3** — external cron `agent-uptime-watch`
-  (every 10 min, outside the VPS) checks all three `/healthz`
-  endpoints and alerts in chat on failure. UptimeRobot monitors
-  are being added as an independent third party (browser sign-in
-  pending the owner's secure-card tap, Dec 4).
+- **Uptime monitoring x3** — two independent external checks,
+  both every 10 min: (1) cron `agent-uptime-watch` from the
+  build VM (outside the VPS) alerts in chat on failure;
+  (2) GitHub-hosted workflow `uptime-check.yml` (committed
+  Dec 4 via web UI, commit b1a06b6e; manual run #1 success,
+  agents/scoopy/sales OK) fails loudly on GitHub's
+  infrastructure. UptimeRobot third-party monitors remain an
+  optional extra: four sign-in attempts Dec 4 stopped at the
+  Google sign-in step (runtime errors / dropped session / SMS
+  code unreachable from connected mail); the live card route
+  stays available whenever the owner taps it, but coverage no
+  longer depends on it.
 - **Sales lead delivery** — proven end to end: the deploy smoke
   captures a Costa Mesa lead and asserts it appears in
   `/staff/leads` (run 22 green), and a live public-URL capture
