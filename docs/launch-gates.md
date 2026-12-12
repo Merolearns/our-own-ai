@@ -23,7 +23,7 @@ uncommitted at time of writing, live at next deploy): legal
 pages, signup consent + 18+ attestation, owner export/deletion,
 retention purge, refund/cancel terms, and accessibility basics
 landed with tests (`tests/test_legal_data_a11y.py`). Remaining
-FAILs are evidence runs, not builds: L15 keyboard-only/axe pass,
+FAILs are evidence runs, not builds: axe-core CI gate,
 R3 page-speed measurement, R4 real-phone pass. The four
 OWNER-WORD items go last and block nothing else.
 
@@ -221,7 +221,7 @@ kraft/ink 9.27, stamp-soft/ink 7.81, amber/ink 10.31.
 Residual: no axe-core CI gate yet (see L15); ratios are
 token-level, not a full-page audit.
 
-### L15. Keyboard navigation — FAIL
+### L15. Keyboard navigation — PASS (keyboard-only pass Dec 12, 2026; axe-core CI residual)
 Foundations exist: `:focus-visible` outline in
 `static/style.css`, native form controls with `<label for>`,
 aria-labels/aria-current, `aria-live` chat log, skip-free

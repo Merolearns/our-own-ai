@@ -9,7 +9,7 @@
     <form method="post">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label for="username">Username</label>
-      <input id="username" name="username" autocomplete="username" required autofocus>
+      <input id="username" name="username" autocomplete="username" required>
       <label for="password">Password</label>
       <input id="password" name="password" type="password" required
              autocomplete="{{ 'current-password' if mode == 'login' else 'new-password' }}">
