@@ -17,7 +17,10 @@
 # It is uploaded to Cloudflare R2 (S3-compatible, awscli v2 — same tool
 # SLATE's backup uses) and the upload is verified by size before the local
 # staging copy is deleted. Any failure exits non-zero so the cron log shows
-# it; a failed backup is never silently called a backup.
+# it; a failed backup is never silently called a backup. After a verified
+# upload, deploy/backup_prune.py deletes backups older than 30 days
+# (BACKUP_RETENTION_DAYS overrides; BACKUP_PRUNE_DRY_RUN=1 to preview);
+# the newest backup is always kept.
 #
 # Credentials: NEVER in this file or the repo. Read from the environment —
 # in production, /srv/agent-platform/.env (written at deploy time from
@@ -115,3 +118,15 @@ verify() {
 verify "$DB_KEY" "$DB_SIZE"
 
 log "backup ok: $TS (DB ${DB_SIZE} bytes, upload verified)"
+
+# --- 3. Retention: prune backups older than 30 days -------------------------
+# Only after the verified upload above, so a failed backup never triggers
+# a prune. backup_prune.py keeps the newest backup unconditionally and
+# refuses mass deletes; its failure is loud (non-zero exit in the cron
+# log) even though tonight's backup itself succeeded.
+# BACKUP_RETENTION_DAYS overrides the window; BACKUP_PRUNE_DRY_RUN=1
+# logs what would be deleted without deleting.
+PRUNE_SCRIPT="$(dirname "$0")/backup_prune.py"
+[ -f "$PRUNE_SCRIPT" ] || { log "ERROR: $PRUNE_SCRIPT not found"; exit 1; }
+log "pruning backups older than ${BACKUP_RETENTION_DAYS:-30} days"
+python3 "$PRUNE_SCRIPT" || { log "ERROR: backup retention prune failed"; exit 1; }

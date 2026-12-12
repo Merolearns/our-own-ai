@@ -31,6 +31,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 import auth
 import cache
+import errtrack
 import guardrails
 import llm
 import oauth
@@ -1092,6 +1093,10 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
         SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE") == "1",
     )
     csrf = CSRFProtect(app)
+    # Optional Sentry error tracking: no SENTRY_DSN = fully disabled,
+    # no import, no network. With one, events are allowlist-scrubbed
+    # (errtrack.scrub_event) so lead/ticket/chat content never leaves.
+    errtrack.init_error_tracking()
     signer = URLSafeTimedSerializer(secret, salt="refund-confirm")
     embed_signer = URLSafeTimedSerializer(secret, salt="embed-chat")
     # Publish gate runner; tests stub it, production runs the real

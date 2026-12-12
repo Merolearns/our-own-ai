@@ -314,9 +314,49 @@ Restore drill PASSED Dec 11, 2026: latest object
 `agent-platform/backups/20261212T033001Z/app.db` (4,759,552 bytes) downloaded
 from bucket `agent-platform-backups`, restored into a scratch DB, integrity
 check ok, 0 FK violations, key counts present (users 4, leads 17, tickets 10,
-traces 303). 11 consecutive daily backups Dec 2-12 on record. Still owed:
-app-boot leg (scratch container /healthz + login), retention/pruning policy
-(none implemented yet), GoatCounter DB not in backup scope (accepted).
+traces 303). 11 consecutive daily backups Dec 2-12 on record. Retention
+implemented Dec 12, 2026 (Track 4b, in repo, live at next deploy):
+`deploy/backup.sh` runs `deploy/backup_prune.py` after each verified
+upload — backups older than 30 days are deleted from R2
+(`BACKUP_RETENTION_DAYS` overrides, `BACKUP_PRUNE_DRY_RUN=1` previews);
+the newest backup is never deleted and mass-delete selections refuse
+loudly. Still owed: app-boot leg (procedure below, ready to run, not yet
+executed), GoatCounter DB not in backup scope (accepted).
+
+App-boot restore leg — procedure-ready Dec 12, 2026, NOT yet run. Run on
+the VPS; production container/volume are never touched. Success = scratch
+container answers `/healthz` 200 and a staff login works against the
+restored DB. Model cache starts empty in the scratch volume, so first
+boot re-downloads models (~2.3 GB, healthcheck start_period 120s; poll
+up to 10 min like the deploy does).
+
+1. Scratch dir + download + integrity check:
+   `mkdir -p /srv/agent-platform/restore-drill && cd /srv/agent-platform/restore-drill`
+   `set -a; source /srv/agent-platform/.env; set +a`
+   `aws --endpoint-url "$BACKUP_R2_ENDPOINT" s3 cp "s3://$BACKUP_R2_BUCKET/agent-platform/backups/<TS>/app.db" ./app.db`
+   (pick the newest `<TS>` from `aws ... s3 ls "s3://$BACKUP_R2_BUCKET/agent-platform/backups/"`)
+   `python3 -c "import sqlite3; print(sqlite3.connect('file:app.db?mode=ro', uri=True).execute('PRAGMA integrity_check').fetchone())"` — must print `('ok',)`.
+2. Scratch volume with the restored DB at the app's path, owned by `app`:
+   `docker volume create agent-restore-drill-data`
+   `docker run --rm -v agent-restore-drill-data:/data -v "$PWD":/restore:ro --user root agent-platform:local sh -c 'cp /restore/app.db /data/agent.db && chown -R app:app /data'`
+3. Reset the staff password IN THE SCRATCH COPY ONLY (the restored hash
+   is production's; the drill must not need or expose it):
+   `docker run --rm -v agent-restore-drill-data:/data agent-platform:local python -c "import auth, store; c = store._connect('/data/agent.db'); c.execute('UPDATE users SET password_hash = ? WHERE username = ?', (auth.hash_password('restore-drill-only'), 'staff')); c.commit()"`
+   (Never run this against the production volume.)
+4. Boot the scratch container: loopback-only spare port, demo mode (no
+   LLM keys, no analytics, throwaway secret), same memory limit:
+   `docker run -d --name agent-restore-drill --memory 4g -p 127.0.0.1:18001:8000 -v agent-restore-drill-data:/data -e AGENT_SECRET=restore-drill-only -e ANALYTICS_URL= agent-platform:local`
+5. Verify: `curl -s http://127.0.0.1:18001/healthz` → 200 `{"ok":true}`
+   (poll up to 10 min for model download); then log in as `staff` /
+   `restore-drill-only` (browser via SSH tunnel to 18001, or curl with
+   cookie jar + CSRF token from the login page) and confirm the staff
+   surfaces load with the restored counts (leads/tickets match the
+   drill's row counts).
+6. Tear down completely: `docker rm -f agent-restore-drill`,
+   `docker volume rm agent-restore-drill-data`,
+   `rm -rf /srv/agent-platform/restore-drill`. Record date, backup TS,
+   healthz result, and login result here; only then is the app-boot
+   leg evidenced.
 
 ## 7. What is already verified (firsthand, Nov 8, 2026)
 - Full suite: 298 passed, 1 skipped (A10 rate limiting, not built in v1).
