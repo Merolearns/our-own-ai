@@ -259,6 +259,74 @@ CREATE TABLE IF NOT EXISTS rate_limit_events (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rate_bucket ON rate_limit_events(bucket_key, created_at);
+
+-- Multi-tenancy (docs/multi-tenant-design.md section 1.2). Additive:
+-- the agent slug stays the engine partition key everywhere it already
+-- is; these tables make the slug come from the database instead of
+-- hardcoded dicts. REFERENCES are documentation only (FK enforcement
+-- stays off, as with the rest of the schema); store functions enforce.
+CREATE TABLE IF NOT EXISTS tenants (
+    id INTEGER PRIMARY KEY,
+    slug TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    plan TEXT NOT NULL DEFAULT 'trial',
+    monthly_budget_usd REAL NOT NULL DEFAULT 5.0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agents (
+    id TEXT PRIMARY KEY,
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+    template TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft',
+    prompt_version TEXT NOT NULL,
+    doc_version INTEGER NOT NULL DEFAULT 1,
+    routing_version INTEGER NOT NULL DEFAULT 1,
+    brand_json TEXT NOT NULL DEFAULT '{}',
+    config_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agents_tenant ON agents(tenant_id);
+
+CREATE TABLE IF NOT EXISTS tenant_domains (
+    host TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    kind TEXT NOT NULL,
+    verified_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memberships (
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    role TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS documents (
+    id INTEGER PRIMARY KEY,
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    doc_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    source TEXT NOT NULL,
+    markdown TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (agent_id, doc_id)
+);
+
+CREATE TABLE IF NOT EXISTS usage_monthly (
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+    month TEXT NOT NULL,
+    turns INTEGER NOT NULL DEFAULT 0,
+    tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (tenant_id, month)
+);
 """
 
 SEED_ORDERS = [
@@ -382,20 +450,47 @@ def _rows(cursor):
     return [dict(row) for row in cursor.fetchall()]
 
 
+def _ensure_column(conn, table, column, ddl) -> None:
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in columns:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
 def init_db(db_path) -> None:
     with _connect(db_path) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
-        # Google OAuth sign-in (Scoopy Doog customers): the Google subject id
-        # links an account to its Google login. Added after the first deploy;
-        # existing databases gain the column here instead of a rebuild.
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
-        if "google_sub" not in columns:
-            conn.execute("ALTER TABLE users ADD COLUMN google_sub TEXT")
-            conn.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub "
-                "ON users(google_sub) WHERE google_sub IS NOT NULL"
-            )
+        # Columns added after the first deploy; existing databases gain
+        # them here instead of a rebuild. All additive and idempotent,
+        # so init_db is safe to run against the production DB shape on
+        # every startup.
+        # Google OAuth sign-in (Scoopy Doog customers): the Google
+        # subject id links an account to its Google login.
+        _ensure_column(conn, "users", "google_sub", "TEXT")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub "
+            "ON users(google_sub) WHERE google_sub IS NOT NULL"
+        )
+        # Multi-tenancy (design section 1.3): home tenant + email for
+        # customer accounts, agent attribution for tickets and
+        # guardrail events, document link for chunks. Backfills and
+        # scoped queries land in later steps; nothing reads these yet.
+        _ensure_column(conn, "users", "tenant_id", "INTEGER")
+        _ensure_column(conn, "users", "email", "TEXT")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email "
+            "ON users(email) WHERE email IS NOT NULL"
+        )
+        _ensure_column(conn, "tickets", "agent_id", "TEXT")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tickets_agent ON tickets(agent_id)"
+        )
+        _ensure_column(conn, "chunks", "document_id", "INTEGER")
+        _ensure_column(conn, "guardrail_events", "agent_id", "TEXT")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_traces_agent "
+            "ON traces(agent_id, created_at)"
+        )
 
 
 def backup(source_path, target_path) -> None:
@@ -489,7 +584,8 @@ def ensure_anonymous_user(db_path) -> int:
 
 def replace_chunks(db_path, agent_id, chunks) -> int:
     """Wipe and rebuild one agent's chunks. chunks: dicts with doc_id, title,
-    section, chunk_index, text and embedding (bytes or None)."""
+    section, chunk_index, text and embedding (bytes or None); document_id
+    links back to the documents row when ingested from the DB."""
     now = _utc_now()
     with _connect(db_path) as conn:
         conn.execute(
@@ -500,7 +596,7 @@ def replace_chunks(db_path, agent_id, chunks) -> int:
         for chunk in chunks:
             cur = conn.execute(
                 "INSERT INTO chunks (agent_id, doc_id, title, section, chunk_index, text,"
-                " embedding, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                " embedding, created_at, document_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     agent_id,
                     chunk["doc_id"],
@@ -510,6 +606,7 @@ def replace_chunks(db_path, agent_id, chunks) -> int:
                     chunk["text"],
                     chunk["embedding"],
                     now,
+                    chunk.get("document_id"),
                 ),
             )
             conn.execute(
@@ -1282,3 +1379,124 @@ def count_rate_events(db_path, bucket_key, window_seconds, now=None) -> int:
             " WHERE bucket_key = ? AND created_at > ?",
             (bucket_key, cutoff),
         ).fetchone()[0]
+
+
+# Tenants and agents (multi-tenancy, design sections 1-2) ------------------
+# Seed functions are insert-or-ignore: startup seeding is idempotent and
+# never overwrites a row an owner has since edited. Brand/config JSON is
+# scrubbed of secret shapes at the write site like every free-text write;
+# the structured _redact is not used here because brand copy legitimately
+# carries a "name" key.
+
+
+def seed_tenant(db_path, slug, name) -> int:
+    now = _utc_now()
+    with _connect(db_path) as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO tenants (slug, name, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?)",
+            (slug, name, now, now),
+        )
+        return conn.execute(
+            "SELECT id FROM tenants WHERE slug = ?", (slug,)
+        ).fetchone()[0]
+
+
+def get_tenant(db_path, slug):
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM tenants WHERE slug = ?", (slug,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def seed_agent(
+    db_path, slug, tenant_id, template, prompt_version, doc_version,
+    routing_version, brand, config,
+) -> None:  # fmt: skip
+    """Insert one published agent row if absent. Existing rows (owner
+    edits included) are left exactly as they are."""
+    now = _utc_now()
+    with _connect(db_path) as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO agents (id, tenant_id, template, status,"
+            " prompt_version, doc_version, routing_version, brand_json,"
+            " config_json, created_at, updated_at)"
+            " VALUES (?, ?, ?, 'published', ?, ?, ?, ?, ?, ?, ?)",
+            (
+                slug,
+                tenant_id,
+                template,
+                prompt_version,
+                doc_version,
+                routing_version,
+                _redact_text(json.dumps(brand, sort_keys=True)),
+                _redact_text(json.dumps(config, sort_keys=True)),
+                now,
+                now,
+            ),
+        )
+
+
+def get_agent(db_path, slug):
+    """One agent row with brand/config parsed, or None."""
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM agents WHERE id = ?", (slug,)).fetchone()
+    if row is None:
+        return None
+    agent = dict(row)
+    agent["brand"] = json.loads(agent["brand_json"])
+    agent["config"] = json.loads(agent["config_json"])
+    return agent
+
+
+def seed_domain(db_path, host, agent_id, kind) -> None:
+    with _connect(db_path) as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO tenant_domains (host, agent_id, kind, created_at)"
+            " VALUES (?, ?, ?, ?)",
+            (host.lower(), agent_id, kind, _utc_now()),
+        )
+
+
+def agent_for_host(db_path, host):
+    """Agent slug for an exact host (lowercased, no port), or None."""
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT agent_id FROM tenant_domains WHERE host = ?", (host.lower(),)
+        ).fetchone()
+        return row[0] if row else None
+
+
+def seed_document(db_path, agent_id, doc_id, title, markdown) -> None:
+    """Seed one corpus document from the repo files (design step 2).
+
+    A seed-sourced row follows the file, so a deploy that edits
+    data/<agent>/*.md still updates the corpus exactly as the old
+    file ingest did. A row the owner has since edited (source
+    'form'/'upload') is never overwritten by seeding. Markdown is
+    stored verbatim; the secret screen runs at ingest, before
+    chunking, and refuses loudly there."""
+    content_hash = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
+    with _connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO documents (agent_id, doc_id, title, source, markdown,"
+            " content_hash, updated_at) VALUES (?, ?, ?, 'seed', ?, ?, ?)"
+            " ON CONFLICT(agent_id, doc_id) DO UPDATE SET"
+            " title = excluded.title, markdown = excluded.markdown,"
+            " content_hash = excluded.content_hash,"
+            " updated_at = excluded.updated_at"
+            " WHERE documents.source = 'seed'"
+            " AND documents.content_hash != excluded.content_hash",
+            (agent_id, doc_id, title, markdown, content_hash, _utc_now()),
+        )
+
+
+def list_documents(db_path, agent_id):
+    with _connect(db_path) as conn:
+        return _rows(
+            conn.execute(
+                "SELECT * FROM documents WHERE agent_id = ? ORDER BY doc_id",
+                (agent_id,),
+            )
+        )

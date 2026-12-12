@@ -275,6 +275,50 @@ def ensure_ingested(db_path, agent, docs_dir, embedder=None) -> bool:
     return True
 
 
+def document_title(doc_id, markdown):
+    """The title chunk_document will use: first H1, else the doc_id."""
+    text = re.sub(r"<!--.*?-->", "", markdown, flags=re.S).strip()
+    title_match = re.match(r"#\s+(.+)", text)
+    return title_match.group(1).strip() if title_match else doc_id
+
+
+def _chunk_documents(documents):
+    chunks = []
+    for document in sorted(documents, key=lambda d: d["doc_id"]):
+        for chunk in chunk_document(document["doc_id"], document["markdown"]):
+            chunk["document_id"] = document["id"]
+            chunks.append(chunk)
+    return chunks
+
+
+def ingest_documents(db_path, agent, embedder=None):
+    """Ingest from the documents table (design step 2). Same chunking
+    and secret screen as the file path; chunks link to their document."""
+    return _store_chunks(
+        db_path, agent, _chunk_documents(store.list_documents(db_path, agent)), embedder
+    )
+
+
+def ensure_ingested_documents(db_path, agent, embedder=None) -> bool:
+    """ensure_ingested against the documents table: rebuild only when
+    the stored chunk texts differ or vectors are missing. Fails loudly
+    on an empty corpus, exactly like the file path."""
+    documents = store.list_documents(db_path, agent)
+    if not documents:
+        raise ValueError(f"corpus for agent {agent!r} has no documents in the DB")
+    chunks = _chunk_documents(documents)
+    if not chunks:
+        raise ValueError(f"corpus for agent {agent!r} yielded zero chunks from documents")
+    stored = {row["text"] for row in store.list_chunks(db_path, agent)}
+    stale = embedder is not None and store.count_stale_embeddings(
+        db_path, agent, embedder.dim
+    )
+    if stored == {c["text"] for c in chunks} and not stale:
+        return False
+    _store_chunks(db_path, agent, chunks, embedder)
+    return True
+
+
 def _fts_query(query):
     terms = [t for t in WORD.findall(query.lower()) if t not in STOPWORDS]
     return " OR ".join(f'"{term}"' for term in terms)

@@ -12,6 +12,7 @@ from pathlib import Path
 from flask import (
     Flask,
     abort,
+    current_app,
     flash,
     jsonify,
     redirect,
@@ -109,13 +110,176 @@ PRODUCT_BRAND = {
 }
 
 
-def resolve_agent(host):
-    """Host header -> agent id. Port stripped, case-insensitive, Parcelco
-    is the default for every host that is not a listed agent host
-    (including localhost and direct-IP access), so the Parcelco deploy
-    keeps working exactly as before."""
+# Chat starters, mirrored from templates/chat.html (which still picks
+# by brand id). They seed into brand_json so a tenant's starters become
+# data, not template branches; a test pins the two copies together.
+AGENT_STARTERS = {
+    "parcelco": [
+        {"prompt": "What is your refund policy?", "label": "What is your refund policy?"},
+        {"prompt": "Where is order #1001?", "label": "Where is order #1001?"},
+        {
+            "prompt": "I'd like a refund for order #1006, the parcel arrived damaged.",
+            "label": "Refund a damaged parcel",
+        },
+    ],
+    "scoopy": [
+        {
+            "prompt": "What do Scoopy Doog plans cost per month?",
+            "label": "What do plans cost?",
+        },
+        {
+            "prompt": "What happens when the technician visits my yard?",
+            "label": "What happens on a visit?",
+        },
+        {
+            "prompt": "Please call me back about a quote for my yard.",
+            "label": "Ask for a call back",
+        },
+    ],
+    "sales": [
+        {"prompt": "How much does a website cost?", "label": "How much does a website cost?"},
+        {"prompt": "Show me a demo for my business", "label": "Show me a demo"},
+        {"prompt": "I want a website for my business", "label": "I want a website"},
+    ],
+}
+# Tenants 1-3 (design section 2.1): the three existing agents become
+# tenant/agent rows unchanged. Prompt versions stay the current files
+# (scoopy.v2 / sales.v2); template prompts (support.v1 / lead.v1) are
+# build step 3. Config seeds from the same files the engine reads today.
+SEED_TENANTS = (
+    # tenant slug, tenant name, agent slug, template, config file
+    ("parcelco", "Parcelco", "parcelco", "showcase", "active.json"),
+    ("scoopy-doog", "Scoopy Doog", "scoopy", "support", "scoopy.json"),
+    ("merolearns-studio", "Merolearns Studio", "sales", "lead", "sales.json"),
+)
+# The showcase host resolves through tenant_domains like the others;
+# HOST_AGENTS never listed it because Parcelco is the default.
+SEED_DOMAINS = {**HOST_AGENTS, "agents.40.160.149.104.nip.io": "parcelco"}
+
+
+def seed_tenants(db_path):
+    """Idempotent startup seed of tenants 1-3 from the hardcoded dicts
+    and config files (design section 2.2 step 2). Insert-or-ignore, so
+    owner edits survive restarts and behaviour is unchanged."""
+    for tenant_slug, tenant_name, slug, template, config_file in SEED_TENANTS:
+        tenant_id = store.seed_tenant(db_path, tenant_slug, tenant_name)
+        config = json.loads((ROOT / "config" / config_file).read_text())
+        brand = {**AGENT_BRANDS[slug], "starters": AGENT_STARTERS[slug]}
+        store.seed_agent(
+            db_path,
+            slug,
+            tenant_id,
+            template,
+            AGENT_PROMPTS[slug],
+            config.get("doc_version", 1),
+            config.get("routing_version", 1),
+            brand,
+            config,
+        )
+        # Corpus documents seed from data/<agent> (design step 2);
+        # the files become the seed source only, ingest reads the DB.
+        docs_dir = ROOT / "data" / slug
+        if not docs_dir.is_dir():
+            raise FileNotFoundError(
+                f"corpus directory missing for agent {slug!r}: {docs_dir}"
+            )
+        for path in sorted(docs_dir.glob("*.md")):
+            if path.name in rag.SKIP_DOCS:
+                continue
+            markdown = path.read_text(encoding="utf-8")
+            store.seed_document(
+                db_path, slug, path.name,
+                rag.document_title(path.name, markdown), markdown,
+            )
+    for host, slug in SEED_DOMAINS.items():
+        store.seed_domain(db_path, host, slug, "legacy")
+    if os.environ.get("AGENT_DEV_HOSTS") == "1":
+        # Dev only, never prod: localhost resolves explicitly instead
+        # of through the Parcelco default.
+        store.seed_domain(db_path, "localhost", "parcelco", "legacy")
+        store.seed_domain(db_path, "127.0.0.1", "parcelco", "legacy")
+
+
+def resolve_agent(host, db_path=None):
+    """Host header -> agent id. Port stripped, case-insensitive.
+
+    Dual-read (design section 2.2 step 3): tenant_domains first, the
+    HOST_AGENTS dict as fallback, Parcelco for every other host
+    (including localhost and direct-IP access) exactly as before.
+    Every dict fallback is logged; zero hits over a deploy cycle is
+    the signal the dict can be deleted."""
     name = (host or "").split(":")[0].strip().lower()
-    return HOST_AGENTS.get(name, "parcelco")
+    if db_path:
+        try:
+            slug = store.agent_for_host(db_path, name)
+        except Exception:
+            log.exception("tenant_domains lookup failed for host %r", name)
+            slug = None
+        if slug:
+            return slug
+    if name in HOST_AGENTS:
+        if db_path:
+            log.info("agent config fallback: host %r resolved via HOST_AGENTS", name)
+        return HOST_AGENTS[name]
+    return "parcelco"
+
+
+def agent_brand(db_path, slug):
+    """Brand dict for an agent: the agents row first, AGENT_BRANDS as
+    fallback (logged). DB values merge over the dict so a partial row
+    can never blank a template key."""
+    if db_path:
+        try:
+            row = store.get_agent(db_path, slug)
+        except Exception:
+            log.exception("agents lookup failed for %r", slug)
+            row = None
+        if row and row["brand"]:
+            return {**AGENT_BRANDS.get(slug, {}), **row["brand"]}
+        log.info("agent config fallback: brand for %r via AGENT_BRANDS", slug)
+    return AGENT_BRANDS[slug]
+
+
+def agent_prompt_version(db_path, slug, default):
+    """Prompt version for an agent: the agents row first, the caller's
+    dict/config default as fallback (logged)."""
+    if db_path:
+        try:
+            row = store.get_agent(db_path, slug)
+        except Exception:
+            log.exception("agents lookup failed for %r", slug)
+            row = None
+        if row and row["prompt_version"]:
+            return row["prompt_version"]
+        log.info("agent config fallback: prompt for %r via dict", slug)
+    return default
+
+
+def agent_config(db_path, slug):
+    """Config dict for an agent: the agents row first, the config file
+    as fallback (logged). DB values merge over the file so a partial
+    row can never drop doc/routing versions."""
+    config_file = next(
+        (f for _t, _n, s, _template, f in SEED_TENANTS if s == slug), None
+    )
+    file_config = (
+        json.loads((ROOT / "config" / config_file).read_text()) if config_file else {}
+    )
+    if db_path:
+        try:
+            row = store.get_agent(db_path, slug)
+        except Exception:
+            log.exception("agents lookup failed for %r", slug)
+            row = None
+        if row and row["config"]:
+            config = {**file_config, **row["config"]}
+            # The row's version columns are the publish-time truth;
+            # they win over any stale copies inside config_json.
+            config["doc_version"] = row["doc_version"]
+            config["routing_version"] = row["routing_version"]
+            return config
+        log.info("agent config fallback: config for %r via file", slug)
+    return file_config
 UNAVAILABLE = "The assistant is unavailable right now. Please try again in a minute."
 OUT_OF_STEPS = "I couldn't finish that in the steps I'm allowed. Please try asking one thing at a time."
 RATE_LIMITED = "You've sent a lot of messages in a short time. Please try again in a few minutes."
@@ -223,6 +387,10 @@ def run_turn(
     started = time.monotonic()
     trace_id = uuid.uuid4().hex
     session_id = session_id or uuid.uuid4().hex
+    # An explicitly passed config (eval/replay) wins exactly as before.
+    # The default path dual-reads the agent's row (design step 1):
+    # prompt/doc/routing versions come from the DB, files as fallback.
+    explicit_active = active is not None
     active = active or load_active()
     routing = routing or router.load_routing()
     live = client_factory is not None or bool(llm.live_providers())
@@ -230,18 +398,27 @@ def run_turn(
     # The prompt follows the agent, not the startup config: an eval run
     # passes its own config (active["agent"] == agent), while the Flask
     # path loads the Parcelco default and the agent map supplies the rest.
-    prompt_version = (
-        active["prompt_version"]
-        if active.get("agent", "parcelco") == agent
-        else AGENT_PROMPTS.get(agent, active["prompt_version"])
-    )
+    if explicit_active and active.get("agent", "parcelco") == agent:
+        prompt_version = active["prompt_version"]
+        doc_version = active["doc_version"]
+        routing_version = active["routing_version"]
+    else:
+        config = agent_config(db_path, agent)
+        prompt_version = agent_prompt_version(
+            db_path,
+            agent,
+            config.get("prompt_version")
+            or AGENT_PROMPTS.get(agent, active["prompt_version"]),
+        )
+        doc_version = config.get("doc_version", active["doc_version"])
+        routing_version = config.get("routing_version", active["routing_version"])
     user_id = user["id"]
     trace = {
         "id": trace_id,
         "session_id": session_id,
         "agent_id": agent,
         "user_id": user_id,
-        "config_version": f"{prompt_version}+r{active['routing_version']}+d{active['doc_version']}",
+        "config_version": f"{prompt_version}+r{routing_version}+d{doc_version}",
         "input_text": text,
         "cache_status": "skip",
         "demo": int(not live),
@@ -295,7 +472,7 @@ def run_turn(
     reranker = reranker or rag.get_reranker()
 
     partition = cache.partition_key(
-        agent, "en", "public" if live else "demo", active["doc_version"], prompt_version
+        agent, "en", "public" if live else "demo", doc_version, prompt_version
     )
     semantic_ok = routing["allow_semantic_cache"] and route_name == "faq"
     if use_cache and route_name == "faq" and not multi_turn:
@@ -590,7 +767,8 @@ def chat_access(view):
 
     @functools.wraps(view)
     def wrapped(*args, **kwargs):
-        if session.get("user_id") or resolve_agent(request.host) == "sales":
+        db_path = current_app.config.get("DB_PATH") if current_app else None
+        if session.get("user_id") or resolve_agent(request.host, db_path) == "sales":
             return view(*args, **kwargs)
         if request.path.startswith("/api/"):
             return jsonify({"error": "not signed in"}), 401
@@ -634,6 +812,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     store.init_db(db_path)
     seed_accounts(db_path)
+    seed_tenants(db_path)
 
     app = Flask(__name__)
     # Caddy terminates TLS and proxies over plain HTTP; trust its
@@ -667,9 +846,15 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
 
     active_embedder = embedder or rag.get_embedder()
     # One process serves every agent, so every corpus is ingested at
-    # startup. The model still loads once.
+    # startup. The model still loads once. Ingest reads the documents
+    # table (design step 2); the file path remains only as the seed
+    # source and as fallback if seeding somehow left no documents.
     for name in AGENTS:
-        rag.ensure_ingested(db_path, name, ROOT / "data" / name, active_embedder)
+        if store.list_documents(db_path, name):
+            rag.ensure_ingested_documents(db_path, name, active_embedder)
+        else:
+            log.info("agent config fallback: corpus for %r via files", name)
+            rag.ensure_ingested(db_path, name, ROOT / "data" / name, active_embedder)
 
     def chat_identity():
         """(user_id, role) for the chat routes. Signed-in users keep
@@ -709,15 +894,15 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
             "demo_label": llm.DEMO_LABEL if not llm.live_providers() else None,
             "is_staff": _is_staff(),
             "from_json": json.loads,
-            "brand": AGENT_BRANDS[resolve_agent(request.host)],
+            "brand": agent_brand(db_path, resolve_agent(request.host, db_path)),
             "google_oauth": google_oauth is not None,
             "analytics_url": ANALYTICS_URL,
-            "agent_key": resolve_agent(request.host),
+            "agent_key": resolve_agent(request.host, db_path),
         }
 
     @app.get("/favicon.ico")
     def favicon():
-        agent = resolve_agent(request.host)
+        agent = resolve_agent(request.host, db_path)
         response = send_from_directory(
             ROOT / "static" / "icons", f"{agent}.ico",
             mimetype="image/x-icon",
@@ -755,7 +940,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
         # anonymous surface); every other host keeps its agent
         # identity and 404s here. The pages run no model, so the
         # demo-mode banner does not apply to them.
-        if resolve_agent(request.host) != "sales":
+        if resolve_agent(request.host, db_path) != "sales":
             abort(404)
         return render_template(
             template,
@@ -913,7 +1098,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
             session["chat_id"] = uuid.uuid4().hex
         turn = run_turn(
             db_path,
-            resolve_agent(request.host),
+            resolve_agent(request.host, db_path),
             {"id": user_id, "role": role},
             text,
             session["chat_id"],
