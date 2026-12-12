@@ -24,6 +24,7 @@
         <a href="{{ url_for('onboarding_documents', slug=business.agent.id) }}">Documents</a>
         <a href="{{ url_for('onboarding_preview', slug=business.agent.id) }}">Preview</a>
         <a href="{{ url_for('onboarding_embed', slug=business.agent.id) }}">Website widget</a>
+        <a href="{{ url_for('onboarding_data', slug=business.agent.id) }}">Data controls</a>
       </p>
       {% if business.agent.status == "published" %}
       <form method="post" action="{{ url_for('onboarding_pause', slug=business.agent.id) }}">

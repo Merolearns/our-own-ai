@@ -8,22 +8,23 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
-  <main class="page embed-page">
+  <a class="skip-link" href="#main-content">Skip to chat</a>
+  <main class="page embed-page" id="main-content" tabindex="-1">
     {% if demo_label %}<p class="demo-banner" role="status">{{ demo_label }}</p>{% endif %}
     <section class="chat" data-agent="{{ brand.name }}" data-endpoint="{{ chat_endpoint }}" data-embed-token="{{ embed_token }}">
       <header class="chat-head">
         <h1>{{ brand.chat_heading }}</h1>
       </header>
-      <div id="log" class="log" aria-live="polite"></div>
+      <div id="log" class="log" role="log" aria-live="polite" aria-label="Conversation"></div>
       <div id="starters" class="starters" hidden>
         {% for starter in brand.starters or [] %}
-        <button class="quiet" data-prompt="{{ starter.prompt }}">{{ starter.label }}</button>
+        <button type="button" class="quiet" data-prompt="{{ starter.prompt }}" aria-label="Ask: {{ starter.label }}">{{ starter.label }}</button>
         {% endfor %}
       </div>
       <form id="composer" class="composer">
         <label class="sr" for="message">{{ brand.composer_label }}</label>
         <textarea id="message" rows="1" maxlength="8000" placeholder="{{ brand.composer_placeholder }}" required></textarea>
-        <button class="primary" id="send">Send</button>
+        <button class="primary" id="send" aria-label="Send message">Send</button>
       </form>
     </section>
   </main>
@@ -54,10 +55,10 @@
   </script>
   {% if analytics_url %}
   <div class="consent-banner" id="consent-banner" hidden>
-    <p>We count visits to improve this service. Nothing is tracked until you allow it.</p>
+    <p>We count visits to improve this service. Nothing is tracked until you allow it.{% if legal_links %} See the <a href="{{ url_for('privacy') }}#cookies">cookie section of the Privacy Policy</a>.{% endif %}</p>
     <div class="consent-actions">
-      <button type="button" id="consent-allow">Allow</button>
-      <button type="button" id="consent-deny" class="quiet">No thanks</button>
+      <button type="button" id="consent-allow" aria-label="Allow analytics">Allow</button>
+      <button type="button" id="consent-deny" class="quiet" aria-label="Decline analytics">No thanks</button>
     </div>
   </div>
   <script>

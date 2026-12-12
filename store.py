@@ -327,7 +327,33 @@ CREATE TABLE IF NOT EXISTS usage_monthly (
     cost_usd REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (tenant_id, month)
 );
+
+-- Signup agreement evidence. The policy/terms version strings are the
+-- legal pages' effective-date versions at signup; age_attested records
+-- the separate 18+ attestation. No IP address is stored here.
+CREATE TABLE IF NOT EXISTS consent_records (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    privacy_version TEXT NOT NULL,
+    terms_version TEXT NOT NULL,
+    age_attested INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'signup',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_consent_user ON consent_records(user_id, created_at);
 """
+
+# Published retention periods (privacy policy section 1.7). The nightly
+# tools/retention_purge.py job enforces exactly these windows against
+# the application database; backups rotate separately after 30 days.
+RETENTION_DAYS = {
+    "conversations_traces": 365,
+    "tickets_leads": 730,
+    "guardrail_events": 365,
+    "rate_limit_events": 90,
+    "usage_monthly": 730,
+    "backups": 30,
+}
 
 SEED_ORDERS = [
     (
@@ -1896,3 +1922,549 @@ def get_document(db_path, agent_id, doc_id):
             (agent_id, doc_id),
         ).fetchone()
         return dict(row) if row else None
+
+
+# Consent records, tenant export/deletion, retention -----------------------
+# Deletion is tenant-scoped by construction: every statement below is
+# keyed by the tenant's own agent ids (or users homed to that tenant),
+# never by a caller-supplied agent/user list. The route layer separately
+# proves the caller is an owner of exactly this tenant.
+
+
+def create_user_with_consent(
+    db_path, username, password_hash, email, privacy_version,
+    terms_version, age_attested,
+) -> int:
+    """Create a signup account and its agreement record atomically, so
+    an account can never exist without the consent evidence."""
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur = conn.execute(
+                "INSERT INTO users (username, password_hash, role, email,"
+                " created_at) VALUES (?, ?, 'customer', ?, ?)",
+                (username, password_hash, email, _utc_now()),
+            )
+            user_id = cur.lastrowid
+            conn.execute(
+                "INSERT INTO consent_records (user_id, privacy_version,"
+                " terms_version, age_attested, source, created_at)"
+                " VALUES (?, ?, ?, ?, 'signup', ?)",
+                (
+                    user_id, privacy_version, terms_version,
+                    1 if age_attested else 0, _utc_now(),
+                ),
+            )
+            conn.execute("COMMIT")
+            return user_id
+        except sqlite3.IntegrityError:
+            conn.execute("ROLLBACK")
+            raise ValueError("username or email taken")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+
+def record_consent(
+    db_path, user_id, privacy_version, terms_version, age_attested,
+    source="signup",
+) -> int:
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO consent_records (user_id, privacy_version,"
+            " terms_version, age_attested, source, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                user_id, privacy_version, terms_version,
+                1 if age_attested else 0, source, _utc_now(),
+            ),
+        )
+        return cur.lastrowid
+
+
+def list_consent_records(db_path, user_id):
+    with _connect(db_path) as conn:
+        return _rows(
+            conn.execute(
+                "SELECT * FROM consent_records WHERE user_id = ? ORDER BY id",
+                (user_id,),
+            )
+        )
+
+
+def _placeholders(values):
+    return ", ".join("?" for _ in values)
+
+
+def _export_rows(conn, query, params=()):
+    return _rows(conn.execute(query, params))
+
+
+def export_tenant_data(db_path, tenant_id, requesting_user_id=None):
+    """Machine-readable copy of one workspace for its owner.
+
+    Password hashes, Google subject ids, chunk embeddings, and the
+    platform system prompt are deliberately omitted; everything the
+    business supplied or its agent collected is included.
+    """
+    with _connect(db_path) as conn:
+        tenant_row = conn.execute(
+            "SELECT * FROM tenants WHERE id = ?", (tenant_id,)
+        ).fetchone()
+        if tenant_row is None:
+            return None
+        tenant = dict(tenant_row)
+        agents = _export_rows(
+            conn,
+            "SELECT * FROM agents WHERE tenant_id = ? ORDER BY id",
+            (tenant_id,),
+        )
+        agent_ids = [row["id"] for row in agents]
+        for row in agents:
+            row["brand"] = json.loads(row.pop("brand_json") or "{}")
+            row["config"] = json.loads(row.pop("config_json") or "{}")
+        export = {
+            "exported_at": _utc_now(),
+            "format_version": 1,
+            "omitted": [
+                "password hashes",
+                "Google subject identifiers",
+                "chunk embeddings (recomputable from documents)",
+                "platform system prompts",
+            ],
+            "tenant": tenant,
+            "agents": agents,
+            "domains": [],
+            "memberships": _export_rows(
+                conn,
+                "SELECT m.tenant_id, m.user_id, u.username, u.email,"
+                " m.role, m.created_at FROM memberships m"
+                " JOIN users u ON u.id = m.user_id"
+                " WHERE m.tenant_id = ? ORDER BY m.user_id",
+                (tenant_id,),
+            ),
+            "documents": [],
+            "chunks": [],
+            "leads": [],
+            "tickets": [],
+            "bookings": [],
+            "approvals": [],
+            "traces": [],
+            "llm_calls": [],
+            "tool_calls": [],
+            "retrieval_hits": [],
+            "feedback": [],
+            "guardrail_events": [],
+            "eval_runs": [],
+            "eval_results": [],
+            "usage_monthly": _export_rows(
+                conn,
+                "SELECT * FROM usage_monthly WHERE tenant_id = ? ORDER BY month",
+                (tenant_id,),
+            ),
+            "orders": _export_rows(
+                conn,
+                "SELECT o.* FROM orders o JOIN users u ON u.id = o.user_id"
+                " WHERE u.tenant_id = ? ORDER BY o.id",
+                (tenant_id,),
+            ),
+            "refunds": _export_rows(
+                conn,
+                "SELECT r.* FROM refunds r JOIN users u ON u.id = r.user_id"
+                " WHERE u.tenant_id = ? ORDER BY r.id",
+                (tenant_id,),
+            ),
+            "consent_records": (
+                _export_rows(
+                    conn,
+                    "SELECT * FROM consent_records WHERE user_id = ?"
+                    " ORDER BY id",
+                    (requesting_user_id,),
+                )
+                if requesting_user_id is not None else []
+            ),
+        }
+        if agent_ids:
+            marks = _placeholders(agent_ids)
+            export["domains"] = _export_rows(
+                conn,
+                f"SELECT * FROM tenant_domains WHERE agent_id IN ({marks})"
+                " ORDER BY host",
+                agent_ids,
+            )
+            export["documents"] = _export_rows(
+                conn,
+                f"SELECT * FROM documents WHERE agent_id IN ({marks})"
+                " ORDER BY agent_id, doc_id",
+                agent_ids,
+            )
+            chunks = _export_rows(
+                conn,
+                f"SELECT * FROM chunks WHERE agent_id IN ({marks}) ORDER BY id",
+                agent_ids,
+            )
+            for row in chunks:
+                embedding = row.pop("embedding", None)
+                row["embedding_omitted"] = True
+                row["embedding_bytes"] = len(embedding) if embedding else 0
+            export["chunks"] = chunks
+            for key, table in (
+                ("leads", "leads"),
+                ("bookings", "bookings"),
+                ("eval_runs", "eval_runs"),
+            ):
+                export[key] = _export_rows(
+                    conn,
+                    f"SELECT * FROM {table} WHERE agent_id IN ({marks})"
+                    " ORDER BY id",
+                    agent_ids,
+                )
+            # Tickets/guardrail rows may predate agent stamping; rows
+            # belonging to users homed to this tenant are this
+            # workspace's too.
+            for key, table in (
+                ("tickets", "tickets"),
+                ("guardrail_events", "guardrail_events"),
+            ):
+                export[key] = _export_rows(
+                    conn,
+                    f"SELECT * FROM {table} WHERE agent_id IN ({marks})"
+                    " OR user_id IN (SELECT id FROM users"
+                    " WHERE tenant_id = ?) ORDER BY id",
+                    [*agent_ids, tenant_id],
+                )
+            export["approvals"] = _export_rows(
+                conn,
+                f"SELECT * FROM approvals WHERE agent IN ({marks}) ORDER BY id",
+                agent_ids,
+            )
+            traces = _export_rows(
+                conn,
+                f"SELECT * FROM traces WHERE agent_id IN ({marks})"
+                " ORDER BY created_at, id",
+                agent_ids,
+            )
+            for row in traces:
+                row.pop("system_prompt", None)
+            export["traces"] = traces
+            trace_ids = [row["id"] for row in traces]
+            if trace_ids:
+                trace_marks = _placeholders(trace_ids)
+                for key, table in (
+                    ("llm_calls", "llm_calls"),
+                    ("tool_calls", "tool_calls"),
+                    ("retrieval_hits", "retrieval_hits"),
+                    ("feedback", "feedback"),
+                ):
+                    rows = _export_rows(
+                        conn,
+                        f"SELECT * FROM {table} WHERE trace_id IN ({trace_marks})"
+                        " ORDER BY id",
+                        trace_ids,
+                    )
+                    if key == "llm_calls":
+                        for row in rows:
+                            row.pop("request_json", None)
+                    export[key] = rows
+            run_ids = [row["id"] for row in export["eval_runs"]]
+            if run_ids:
+                export["eval_results"] = _export_rows(
+                    conn,
+                    "SELECT * FROM eval_results WHERE eval_run_id IN"
+                    f" ({_placeholders(run_ids)}) ORDER BY id",
+                    run_ids,
+                )
+        return export
+
+
+def delete_tenant_data(db_path, tenant_id, account_user_id=None):
+    """Delete one workspace and everything scoped to it, in one
+    transaction. Returns per-table counts, or None if no such tenant.
+
+    When account_user_id is the deleting owner and they belong to no
+    other workspace, their account and consent records are deleted too
+    (account deletion); with other workspaces the account remains.
+    Other tenants' rows are never touched: all deletes key off this
+    tenant's agent ids or users homed to this tenant.
+    """
+    counts = {}
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            tenant = conn.execute(
+                "SELECT id FROM tenants WHERE id = ?", (tenant_id,)
+            ).fetchone()
+            if tenant is None:
+                conn.execute("ROLLBACK")
+                return None
+            agent_ids = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT id FROM agents WHERE tenant_id = ?", (tenant_id,)
+                )
+            ]
+
+            def delete(key, query, params=()):
+                counts[key] = conn.execute(query, params).rowcount
+
+            trace_ids = []
+            if agent_ids:
+                marks = _placeholders(agent_ids)
+                trace_ids = [
+                    row[0]
+                    for row in conn.execute(
+                        f"SELECT id FROM traces WHERE agent_id IN ({marks})",
+                        agent_ids,
+                    )
+                ]
+                if trace_ids:
+                    trace_marks = _placeholders(trace_ids)
+                    for table in (
+                        "feedback", "llm_calls", "tool_calls", "retrieval_hits",
+                    ):
+                        delete(
+                            table,
+                            f"DELETE FROM {table} WHERE trace_id IN ({trace_marks})",
+                            trace_ids,
+                        )
+                run_ids = [
+                    row[0]
+                    for row in conn.execute(
+                        f"SELECT id FROM eval_runs WHERE agent_id IN ({marks})",
+                        agent_ids,
+                    )
+                ]
+                if run_ids:
+                    delete(
+                        "eval_results",
+                        "DELETE FROM eval_results WHERE eval_run_id IN"
+                        f" ({_placeholders(run_ids)})",
+                        run_ids,
+                    )
+                delete(
+                    "chunks_fts",
+                    "DELETE FROM chunks_fts WHERE rowid IN"
+                    f" (SELECT id FROM chunks WHERE agent_id IN ({marks}))",
+                    agent_ids,
+                )
+                for table in (
+                    "traces", "cache_entries", "chunks", "documents",
+                    "leads", "bookings", "eval_runs",
+                ):
+                    delete(
+                        table,
+                        f"DELETE FROM {table} WHERE agent_id IN ({marks})",
+                        agent_ids,
+                    )
+                for table in ("tickets", "guardrail_events"):
+                    delete(
+                        table,
+                        f"DELETE FROM {table} WHERE agent_id IN ({marks})"
+                        " OR user_id IN (SELECT id FROM users"
+                        " WHERE tenant_id = ?)",
+                        [*agent_ids, tenant_id],
+                    )
+                delete(
+                    "approvals",
+                    f"DELETE FROM approvals WHERE agent IN ({marks})",
+                    agent_ids,
+                )
+                counts["rate_limit_events"] = 0
+                for slug in agent_ids:
+                    counts["rate_limit_events"] += conn.execute(
+                        "DELETE FROM rate_limit_events"
+                        " WHERE bucket_key LIKE ?",
+                        (f"t:{slug}:%",),
+                    ).rowcount
+                delete(
+                    "tenant_domains",
+                    f"DELETE FROM tenant_domains WHERE agent_id IN ({marks})",
+                    agent_ids,
+                )
+            # Users homed to this workspace (anonymous identities and
+            # tenant-host customers), unless they belong elsewhere.
+            home_user_ids = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT id FROM users WHERE tenant_id = ?"
+                    " AND role IN ('anonymous', 'customer')",
+                    (tenant_id,),
+                )
+            ]
+            deletable_home_users = [
+                user_id for user_id in home_user_ids
+                if not conn.execute(
+                    "SELECT 1 FROM memberships WHERE user_id = ?"
+                    " AND tenant_id != ?",
+                    (user_id, tenant_id),
+                ).fetchone()
+            ]
+            if deletable_home_users:
+                marks = _placeholders(deletable_home_users)
+                delete(
+                    "refunds",
+                    f"DELETE FROM refunds WHERE user_id IN ({marks})",
+                    deletable_home_users,
+                )
+                delete(
+                    "orders",
+                    f"DELETE FROM orders WHERE user_id IN ({marks})",
+                    deletable_home_users,
+                )
+                delete(
+                    "consent_records_home_users",
+                    f"DELETE FROM consent_records WHERE user_id IN ({marks})",
+                    deletable_home_users,
+                )
+                delete(
+                    "home_users",
+                    f"DELETE FROM users WHERE id IN ({marks})",
+                    deletable_home_users,
+                )
+            delete(
+                "usage_monthly",
+                "DELETE FROM usage_monthly WHERE tenant_id = ?",
+                (tenant_id,),
+            )
+            delete(
+                "memberships",
+                "DELETE FROM memberships WHERE tenant_id = ?",
+                (tenant_id,),
+            )
+            delete("agents", "DELETE FROM agents WHERE tenant_id = ?", (tenant_id,))
+            delete("tenants", "DELETE FROM tenants WHERE id = ?", (tenant_id,))
+            counts["account_deleted"] = False
+            if account_user_id is not None:
+                remaining = conn.execute(
+                    "SELECT COUNT(*) FROM memberships WHERE user_id = ?",
+                    (account_user_id,),
+                ).fetchone()[0]
+                account = conn.execute(
+                    "SELECT role, tenant_id FROM users WHERE id = ?",
+                    (account_user_id,),
+                ).fetchone()
+                if (
+                    remaining == 0 and account is not None
+                    and account[0] == "customer" and account[1] is None
+                ):
+                    delete(
+                        "consent_records",
+                        "DELETE FROM consent_records WHERE user_id = ?",
+                        (account_user_id,),
+                    )
+                    delete(
+                        "account",
+                        "DELETE FROM users WHERE id = ?",
+                        (account_user_id,),
+                    )
+                    counts["account_deleted"] = True
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    return counts
+
+
+def purge_expired(db_path, now=None, dry_run=False):
+    """Enforce RETENTION_DAYS against the application database.
+
+    Returns per-table counts deleted (or that would be deleted with
+    dry_run=True). Tenant configuration, documents, chunks, accounts,
+    and consent records are not age-purged; they live until the owner
+    deletes the workspace/account.
+    """
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+
+    def cutoff(days):
+        return (now - timedelta(days=days)).isoformat(timespec="microseconds")
+
+    counts = {}
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            def apply(key, select_query, delete_query, params):
+                if dry_run:
+                    counts[key] = conn.execute(
+                        select_query, params
+                    ).fetchone()[0]
+                else:
+                    counts[key] = conn.execute(delete_query, params).rowcount
+
+            trace_cutoff = cutoff(RETENTION_DAYS["conversations_traces"])
+            expired_traces = (
+                "SELECT id FROM traces WHERE created_at < ?"
+            )
+            for table in (
+                "feedback", "llm_calls", "tool_calls", "retrieval_hits",
+            ):
+                apply(
+                    table,
+                    f"SELECT COUNT(*) FROM {table} WHERE trace_id IN"
+                    f" ({expired_traces})",
+                    f"DELETE FROM {table} WHERE trace_id IN ({expired_traces})",
+                    (trace_cutoff,),
+                )
+            apply(
+                "traces",
+                "SELECT COUNT(*) FROM traces WHERE created_at < ?",
+                "DELETE FROM traces WHERE created_at < ?",
+                (trace_cutoff,),
+            )
+            apply(
+                "cache_entries",
+                "SELECT COUNT(*) FROM cache_entries WHERE expires_at < ?"
+                " OR created_at < ?",
+                "DELETE FROM cache_entries WHERE expires_at < ?"
+                " OR created_at < ?",
+                (now.isoformat(timespec="microseconds"), trace_cutoff),
+            )
+            apply(
+                "guardrail_events",
+                "SELECT COUNT(*) FROM guardrail_events WHERE created_at < ?",
+                "DELETE FROM guardrail_events WHERE created_at < ?",
+                (cutoff(RETENTION_DAYS["guardrail_events"]),),
+            )
+            records_cutoff = cutoff(RETENTION_DAYS["tickets_leads"])
+            for table in ("tickets", "leads", "bookings", "approvals"):
+                apply(
+                    table,
+                    f"SELECT COUNT(*) FROM {table} WHERE created_at < ?",
+                    f"DELETE FROM {table} WHERE created_at < ?",
+                    (records_cutoff,),
+                )
+            apply(
+                "eval_results",
+                "SELECT COUNT(*) FROM eval_results WHERE eval_run_id IN"
+                " (SELECT id FROM eval_runs WHERE created_at < ?)",
+                "DELETE FROM eval_results WHERE eval_run_id IN"
+                " (SELECT id FROM eval_runs WHERE created_at < ?)",
+                (records_cutoff,),
+            )
+            apply(
+                "eval_runs",
+                "SELECT COUNT(*) FROM eval_runs WHERE created_at < ?",
+                "DELETE FROM eval_runs WHERE created_at < ?",
+                (records_cutoff,),
+            )
+            apply(
+                "rate_limit_events",
+                "SELECT COUNT(*) FROM rate_limit_events WHERE created_at < ?",
+                "DELETE FROM rate_limit_events WHERE created_at < ?",
+                (cutoff(RETENTION_DAYS["rate_limit_events"]),),
+            )
+            month_cutoff = (
+                now - timedelta(days=RETENTION_DAYS["usage_monthly"])
+            ).strftime("%Y-%m")
+            apply(
+                "usage_monthly",
+                "SELECT COUNT(*) FROM usage_monthly WHERE month < ?",
+                "DELETE FROM usage_monthly WHERE month < ?",
+                (month_cutoff,),
+            )
+            conn.execute("ROLLBACK" if dry_run else "COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    return counts

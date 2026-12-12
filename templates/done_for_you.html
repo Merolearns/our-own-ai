@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+{% block title %}Done-for-you agent setup{% endblock %}
+{% block meta %}<meta name="description" content="Done-for-you setup for a hosted support or lead agent: facts intake, documents, configuration, preview, publish checks, website widget and staff training.">{% endblock %}
+{% block content %}
+<article class="marketing">
+  <nav class="marketing-nav" aria-label="Product">
+    <a href="{{ url_for('welcome') }}">Overview</a>
+    <a href="{{ url_for('pricing') }}">Pricing</a>
+    <a href="{{ url_for('chat') }}">Try the lead agent</a>
+  </nav>
+
+  <header class="hero">
+    <p class="eyebrow">Done for you by Merolearns Studio</p>
+    <h1>We set up your agent from your facts. You approve it before it goes live.</h1>
+    <p class="lede">Choose a support agent for customer questions and callback or quote requests, or a lead agent for qualifying prospects and capturing leads. We handle the setup with you, then your staff get a hosted chat page, a website widget and an inbox to work from.</p>
+    <p class="cta-row"><a class="cta" href="{{ intro_call_url }}">Book a 15-minute intro call</a></p>
+    <p class="fineprint">No card is taken on this page. Fit, scope, any setup fee and the final monthly price are confirmed on the intro call before any payment.</p>
+  </header>
+
+  <section aria-labelledby="setup-heading">
+    <h2 id="setup-heading">What we set up for you</h2>
+    <div class="grid-2">
+      <section class="panel card">
+        <h3>Facts and documents</h3>
+        <ul class="checklist">
+          <li>A guided facts intake for services, prices, service area, hours, policies and booking links</li>
+          <li>Services, pricing, FAQ and contact documents prepared from the facts you approve</li>
+          <li>Secret screening before documents are saved, so passwords and keys do not belong in the agent's knowledge</li>
+        </ul>
+      </section>
+      <section class="panel card">
+        <h3>Agent configuration</h3>
+        <ul class="checklist">
+          <li>Support or lead template matched to the job, with your business name, greeting and tone</li>
+          <li>Anonymous visitor chat set deliberately for your use case</li>
+          <li>Guardrails kept as platform rules, so the agent answers from your facts and hands off instead of inventing</li>
+        </ul>
+      </section>
+      <section class="panel card">
+        <h3>Preview and publish checks</h3>
+        <ul class="checklist">
+          <li>A private draft you can question before visitors see it</li>
+          <li>Hard questions checked against the sources the agent cites</li>
+          <li>Publish quality checks for identity, pricing, booking or service area, request filing and instruction-injection refusal</li>
+        </ul>
+      </section>
+      <section class="panel card">
+        <h3>Website widget and staff training</h3>
+        <ul class="checklist">
+          <li>Hosted chat page plus an embed snippet for your website</li>
+          <li>Widget access limited to the exact website origins you approve</li>
+          <li>Staff accounts added and trained on leads, conversation traces, approvals and the pause/re-publish routine</li>
+        </ul>
+      </section>
+    </div>
+  </section>
+
+  <section aria-labelledby="timeline-heading">
+    <h2 id="timeline-heading">How the setup runs</h2>
+    <p>Timing depends on how quickly accurate facts and website access arrive, and on the draft passing its checks. A straightforward setup follows this sequence:</p>
+    <ol class="steps">
+      <li><strong>Intro call.</strong> We confirm which agent fits, the scope, any setup fee and the final monthly price.</li>
+      <li><strong>Facts intake.</strong> You provide the business facts and source material; we turn them into the agent's documents.</li>
+      <li><strong>Draft preview.</strong> You ask the questions your customers or prospects actually ask and approve corrections.</li>
+      <li><strong>Publish.</strong> The agent goes live only after the quality checks pass. If a check fails, it stays a draft while the facts or documents are fixed.</li>
+      <li><strong>Widget and training.</strong> The widget is installed on the approved website origins and your staff learn where requests and conversations appear.</li>
+      <li><strong>First-week check.</strong> We review early conversations with you, close fact gaps and re-publish any approved changes.</li>
+    </ol>
+  </section>
+
+  <section aria-labelledby="provide-heading">
+    <h2 id="provide-heading">What your business provides</h2>
+    <div class="grid-2">
+      <section class="panel card">
+        <h3>Decisions and facts</h3>
+        <ul class="checklist">
+          <li>One person who can approve prices, policies and answers</li>
+          <li>Current services, pricing, service area, hours and contact details</li>
+          <li>FAQs, policies or other source documents you want the agent to cite</li>
+          <li>Your booking or quote link, if the agent should send people there</li>
+        </ul>
+      </section>
+      <section class="panel card">
+        <h3>Access and people</h3>
+        <ul class="checklist">
+          <li>Website access for the widget, or a developer who can paste one script tag</li>
+          <li>The exact website addresses allowed to embed the widget</li>
+          <li>Staff usernames after each person creates an account</li>
+          <li>Time to test the draft and approve it before publish</li>
+        </ul>
+      </section>
+    </div>
+    <p>Do not put passwords, payment details or private customer records in the facts or documents. The agent only needs the public business facts it is allowed to quote.</p>
+  </section>
+
+  <section aria-labelledby="plans-heading">
+    <h2 id="plans-heading">Monthly plans after setup</h2>
+    <div class="grid-2 price-grid">
+      <section class="panel card plan" aria-labelledby="dfy-support-plan">
+        <h3 id="dfy-support-plan">Support agent</h3>
+        <p class="price">$79<span>/month</span></p>
+        <p>Answers pricing and service questions from your facts and files callback or quote requests for staff follow-up.</p>
+      </section>
+      <section class="panel card plan" aria-labelledby="dfy-lead-plan">
+        <h3 id="dfy-lead-plan">Lead agent</h3>
+        <p class="price">$149<span>/month</span></p>
+        <p>Qualifies prospects, captures and scores leads, and links your booking page without booking or quoting a fixed price itself.</p>
+      </section>
+    </div>
+    <p>Your conversation allowance is sized to your business and agreed before launch. The agent pauses at its budget guard rather than creating a surprise model bill. See <a href="{{ url_for('pricing') }}">pricing</a> for the plan details.</p>
+  </section>
+
+  <section aria-labelledby="honest-heading">
+    <h2 id="honest-heading">What done-for-you does not mean</h2>
+    <ul class="checklist">
+      <li>It does not invent prices, policies, customers or results to fill a gap.</li>
+      <li>It does not publish before you preview the draft and the quality checks pass.</li>
+      <li>It does not take payment on this page, and it does not hide the setup fee: any setup fee is confirmed on the intro call.</li>
+      <li>Demo websites shown by the lead agent are free concept mockups, not client work.</li>
+    </ul>
+  </section>
+
+  <section class="closing" aria-labelledby="closing-heading">
+    <h2 id="closing-heading">Bring the questions your customers actually ask.</h2>
+    <p>We will map them to a support or lead agent, name the setup scope and price plainly, or tell you if neither fits.</p>
+    <p class="cta-row"><a class="cta" href="{{ intro_call_url }}">Book a 15-minute intro call</a></p>
+  </section>
+</article>
+{% endblock %}

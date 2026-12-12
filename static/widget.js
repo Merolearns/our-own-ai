@@ -15,6 +15,8 @@
   button.type = "button";
   button.textContent = label;
   button.setAttribute("aria-label", label);
+  button.setAttribute("aria-expanded", "false");
+  button.setAttribute("aria-controls", "our-own-ai-widget-frame");
   button.style.cssText =
     "position:fixed;right:16px;bottom:16px;z-index:2147483000;" +
     "padding:12px 18px;border:0;border-radius:999px;cursor:pointer;" +
@@ -22,6 +24,7 @@
     "box-shadow:0 4px 16px rgba(0,0,0,.25)";
 
   var frame = document.createElement("iframe");
+  frame.id = "our-own-ai-widget-frame";
   frame.src = base + "/embed/" + encodeURIComponent(slug);
   frame.title = label;
   frame.style.cssText =
@@ -35,6 +38,8 @@
     open = next;
     frame.style.display = open ? "block" : "none";
     button.textContent = open ? "Close chat" : label;
+    button.setAttribute("aria-expanded", open ? "true" : "false");
+    button.setAttribute("aria-label", open ? "Close chat" : label);
     if (frame.contentWindow) {
       frame.contentWindow.postMessage(
         { type: "our-own-ai", action: open ? "open" : "close" },

@@ -30,7 +30,8 @@ def web(tmp_path):
 def signup(client, username="owner1"):
     return client.post(
         "/signup",
-        data={"username": username, "password": "password123"},
+        data={"username": username, "password": "password123",
+              "agree_terms": "1", "age_18": "1"},
         headers={"Host": SALES_HOST},
     )
 
@@ -107,7 +108,8 @@ def test_signup_creates_platform_account_and_lands_on_onboarding(web):
     assert signup(web.test_client()).status_code == 400
     assert web.test_client().post(
         "/signup",
-        data={"username": "owner2", "password": "short"},
+        data={"username": "owner2", "password": "short",
+              "agree_terms": "1", "age_18": "1"},
         headers={"Host": SALES_HOST},
     ).status_code == 400
 

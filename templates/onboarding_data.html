@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}{{ tenant.name }} data controls{% endblock %}
+{% block content %}
+<article class="marketing">
+  <nav class="marketing-nav" aria-label="Onboarding">
+    <a href="{{ url_for('onboarding_home') }}">Your agents</a>
+    <a href="{{ url_for('onboarding_facts', slug=agent_row.id) }}">Facts</a>
+    <a href="{{ url_for('onboarding_documents', slug=agent_row.id) }}">Documents</a>
+    <a href="{{ url_for('onboarding_preview', slug=agent_row.id) }}">Preview</a>
+    <a href="{{ url_for('onboarding_embed', slug=agent_row.id) }}">Website widget</a>
+  </nav>
+  <h1>{{ tenant.name }} data controls</h1>
+  <p class="lede">Export a machine-readable copy of this workspace, or delete it permanently. Only the workspace owner can use these controls.</p>
+
+  <section class="panel card" aria-labelledby="export-heading">
+    <h2 id="export-heading">Export workspace data</h2>
+    <p>The JSON download includes the tenant, agents, documents, chunks without embeddings, leads, tickets, bookings, approvals, conversations and related operational records, evaluation records, usage totals, memberships, and your signup agreement records. Password hashes, Google subject identifiers, embeddings, and platform system prompts are omitted.</p>
+    <p><a class="cta" href="{{ url_for('onboarding_export', slug=agent_row.id) }}">Download JSON export</a></p>
+  </section>
+
+  <section class="panel card" aria-labelledby="delete-heading">
+    <h2 id="delete-heading">Delete this workspace</h2>
+    <p>Deletion immediately removes this workspace's agents, documents, chunks, leads, tickets, bookings, approvals, conversations, traces, cache entries, guardrail and evaluation records, domains, memberships, and usage totals from the live database. Other workspaces are not touched. Backup copies rotate within 30 days.</p>
+    {% if other_workspaces %}
+    <p>Your account stays active because you belong to another workspace.</p>
+    {% else %}
+    <p>This is your only workspace, so your account and signup agreement records will be deleted too and you will be signed out.</p>
+    {% endif %}
+    <p>Export first if you need a copy. This cannot be undone.</p>
+    <form method="post" action="{{ url_for('onboarding_delete', slug=agent_row.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="confirm-slug">Type the agent slug <code>{{ agent_row.id }}</code> to confirm</label>
+      <input id="confirm-slug" name="confirm_slug" autocomplete="off" required>
+      <label class="check-label" for="understand-delete">
+        <input id="understand-delete" name="understand" type="checkbox" value="1" required>
+        I understand this permanently deletes the workspace{% if not other_workspaces %} and my account{% endif %}.
+      </label>
+      <button class="primary">Delete workspace permanently</button>
+    </form>
+  </section>
+</article>
+{% endblock %}

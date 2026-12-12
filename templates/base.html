@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <div class="shell">
     <aside class="rail">
       <a href="{{ url_for('chat') }}" class="brand">{{ brand.line }}<span>{{ brand.sub }}</span></a>
@@ -33,21 +34,29 @@
       </form>
       {% endif %}
     </aside>
-    <main class="page">
+    <main class="page" id="main-content" tabindex="-1">
       {% if demo_label %}<p class="demo-banner" role="status">{{ demo_label }}</p>{% endif %}
       {% with messages = get_flashed_messages(with_categories=true) %}
         {% for category, message in messages %}<p class="flash {{ category }}" role="status">{{ message }}</p>{% endfor %}
       {% endwith %}
       {% block content %}{% endblock %}
+      {% if legal_links %}
+      <footer class="site-footer">
+        <nav aria-label="Legal">
+          <a href="{{ url_for('privacy') }}">Privacy Policy</a>
+          <a href="{{ url_for('terms') }}">Terms of Service</a>
+        </nav>
+      </footer>
+      {% endif %}
     </main>
   </div>
   {% block scripts %}{% endblock %}
   {% if analytics_url %}
   <div class="consent-banner" id="consent-banner" hidden>
-    <p>We count visits to improve this service. Nothing is tracked until you allow it.</p>
+    <p>We count visits to improve this service. Nothing is tracked until you allow it.{% if legal_links %} See the <a href="{{ url_for('privacy') }}#cookies">cookie section of the Privacy Policy</a>.{% endif %}</p>
     <div class="consent-actions">
-      <button type="button" id="consent-allow">Allow</button>
-      <button type="button" id="consent-deny" class="quiet">No thanks</button>
+      <button type="button" id="consent-allow" aria-label="Allow analytics">Allow</button>
+      <button type="button" id="consent-deny" class="quiet" aria-label="Decline analytics">No thanks</button>
     </div>
   </div>
   <script>

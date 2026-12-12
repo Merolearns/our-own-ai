@@ -51,6 +51,14 @@ ANALYTICS_URL = os.environ.get("ANALYTICS_URL", "").rstrip("/")
 # The one public CTA on the product pages: a booking link the agent
 # and the marketing pages share. Nothing is sold on-page yet.
 INTRO_CALL_URL = "https://cal.com/merolearns/15-minute-intro-call"
+# Legal pages: set LEGAL_EFFECTIVE_DATE in the deploy environment when
+# the pages first publish or materially change. The version strings are
+# what signup consent records store.
+LEGAL_EFFECTIVE_DATE = os.environ.get(
+    "LEGAL_EFFECTIVE_DATE", "December 12, 2026"
+)
+PRIVACY_VERSION = LEGAL_EFFECTIVE_DATE
+TERMS_VERSION = LEGAL_EFFECTIVE_DATE
 
 # One process serves every agent; the request Host header picks which one.
 # The model loads once, the agent switch is cheap (prompt + tools + corpus
@@ -1168,6 +1176,10 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             "analytics_url": ANALYTICS_URL,
             "analytics_path": None,
             "agent_key": resolve_agent(request.host, db_path),
+            # Privacy/terms serve on the product (sales) host; only
+            # link them where they resolve.
+            "legal_links": resolve_agent(request.host, db_path) == "sales",
+            "legal_effective_date": LEGAL_EFFECTIVE_DATE,
         }
 
     @app.get("/favicon.ico")
@@ -1242,6 +1254,18 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
     @app.get("/pricing")
     def pricing():
         return product_page("pricing.html")
+
+    @app.get("/done-for-you")
+    def done_for_you():
+        return product_page("done_for_you.html")
+
+    @app.get("/privacy")
+    def privacy():
+        return product_page("privacy.html")
+
+    @app.get("/terms")
+    def terms():
+        return product_page("terms.html")
 
     @app.route("/register", methods=["GET", "POST"])
     def register():
@@ -1639,6 +1663,8 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             username = request.form.get("username", "").strip()
             password = request.form.get("password", "")
             email = request.form.get("email", "").strip() or None
+            agreed = request.form.get("agree_terms") == "1"
+            age_attested = request.form.get("age_18") == "1"
             allowed, _retry = store.rate_limit_hit_multi(
                 db_path,
                 [(f"signup-ip:{request.remote_addr or 'unknown'}", 10, 3600)],
@@ -1651,11 +1677,18 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
                 error = f"Use a password of at least {PASSWORD_MIN} characters."
             elif email and "@" not in email:
                 error = "That email doesn't look right, or leave it blank."
+            elif not agreed:
+                error = (
+                    "Please agree to the Terms of Service and Privacy "
+                    "Policy to create an account."
+                )
+            elif not age_attested:
+                error = "Please confirm that you are at least 18 years old."
             else:
                 try:
-                    user_id = store.create_user(
+                    user_id = store.create_user_with_consent(
                         db_path, username, auth.hash_password(password),
-                        email=email,
+                        email, PRIVACY_VERSION, TERMS_VERSION, age_attested,
                     )
                 except ValueError:
                     error = "That username or email is taken. Choose another."
@@ -2047,6 +2080,85 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
                 allowed_origins="\n".join(row["config"].get("allowed_origins") or []),
             ),
         )
+
+    def owned_tenant_agent(slug):
+        """Agent row whose tenant the signed-in user owns (not merely
+        staffs), else 404. Export/deletion are owner-only."""
+        row = owned_agent(slug)
+        if store.membership_role(
+            db_path, row["tenant_id"], session.get("user_id")
+        ) != "owner":
+            abort(404)
+        return row
+
+    @app.get("/onboarding/<slug>/data")
+    @login_required
+    def onboarding_data(slug):
+        platform_host_only()
+        row = owned_tenant_agent(slug)
+        other_workspaces = len(
+            store.user_tenant_ids(db_path, session["user_id"])
+        ) > 1
+        return render_template(
+            "onboarding_data.html",
+            **onboarding_context(row, other_workspaces=other_workspaces),
+        )
+
+    @app.get("/onboarding/<slug>/export")
+    @login_required
+    def onboarding_export(slug):
+        platform_host_only()
+        row = owned_tenant_agent(slug)
+        payload = store.export_tenant_data(
+            db_path, row["tenant_id"],
+            requesting_user_id=session["user_id"],
+        )
+        response = app.response_class(
+            json.dumps(payload, indent=2, sort_keys=True),
+            mimetype="application/json",
+        )
+        response.headers["Content-Disposition"] = (
+            f'attachment; filename="{slug}-export.json"'
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/onboarding/<slug>/delete")
+    @login_required
+    def onboarding_delete(slug):
+        platform_host_only()
+        row = owned_tenant_agent(slug)
+        if request.form.get("confirm_slug", "").strip() != slug:
+            flash(
+                "Type the agent slug exactly to confirm deletion. "
+                "Nothing was deleted.",
+                "error",
+            )
+            return redirect(url_for("onboarding_data", slug=slug))
+        if request.form.get("understand") != "1":
+            flash(
+                "Confirm that you understand deletion is permanent. "
+                "Nothing was deleted.",
+                "error",
+            )
+            return redirect(url_for("onboarding_data", slug=slug))
+        counts = store.delete_tenant_data(
+            db_path, row["tenant_id"],
+            account_user_id=session["user_id"],
+        )
+        if counts and counts.get("account_deleted"):
+            session.clear()
+            flash(
+                "Workspace and account deleted. Backup copies rotate "
+                "within 30 days.",
+                "ok",
+            )
+            return redirect(url_for("welcome"))
+        flash(
+            "Workspace deleted. Backup copies rotate within 30 days.",
+            "ok",
+        )
+        return redirect(url_for("onboarding_home"))
 
     # --- Path-routed tenant chat + embed widget (design sections 4/6) ---
 

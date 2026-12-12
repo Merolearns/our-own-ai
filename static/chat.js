@@ -65,6 +65,7 @@ function feedbackButtons(traceId) {
   ]) {
     const button = el("button", "quiet small", label);
     button.type = "button";
+    button.setAttribute("aria-label", `Mark this answer: ${label}`);
     button.addEventListener("click", async () => {
       const result = await post("/api/feedback", { trace_id: traceId, rating });
       box.textContent = result.ok

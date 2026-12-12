@@ -23,6 +23,14 @@
       <input id="email" name="email" type="email" autocomplete="email">
       <label for="password">Password</label>
       <input id="password" name="password" type="password" required autocomplete="new-password">
+      <label class="check-label" for="agree-terms">
+        <input id="agree-terms" name="agree_terms" type="checkbox" value="1" required>
+        I agree to the <a href="{{ url_for('terms') }}">Terms of Service</a> and <a href="{{ url_for('privacy') }}">Privacy Policy</a>.
+      </label>
+      <label class="check-label" for="age-18">
+        <input id="age-18" name="age_18" type="checkbox" value="1" required>
+        I confirm that I am at least 18 years old.
+      </label>
       <button class="primary">Create account</button>
     </form>
     <p class="muted">Already have an account? <a href="{{ url_for('login') }}">Log in</a></p>

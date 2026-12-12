@@ -5,6 +5,7 @@
 <article class="marketing">
   <nav class="marketing-nav" aria-label="Product">
     <a href="{{ url_for('welcome') }}">Overview</a>
+    <a href="{{ url_for('done_for_you') }}">Done for you</a>
     <a href="{{ url_for('chat') }}">Try the lead agent</a>
   </nav>
 
@@ -46,8 +47,18 @@
     <h2 id="included-heading">How pricing stays honest</h2>
     <ul class="checklist">
       <li>Your conversation allowance is sized to your business and agreed in writing before launch. The agent pauses at its budget guard rather than surprising you with model bills.</li>
-      <li>Setup is done with you on the intro call: your facts, your guardrails, your preview answers.</li>
+      <li>Setup is done with you on the intro call: your facts, your guardrails, your preview answers. Prefer the full setup handled for you? See <a href="{{ url_for('done_for_you') }}">done-for-you setup</a>.</li>
       <li>Onboarding is owner-assisted and there is nothing to buy on this page. The call confirms fit, scope and final price first.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="billing-heading">
+    <h2 id="billing-heading">Cancellation and refunds</h2>
+    <ul class="checklist">
+      <li>No payments are taken today, and no card is taken on this page. A paid plan begins only through an available checkout or written agreement that states the billing cycle, taxes, renewal, and payment provider.</li>
+      <li>When paid plans open, they are month-to-month unless a written agreement says otherwise. Cancel before the next renewal to stop future charges; cancellation takes effect at the end of the paid month.</li>
+      <li>If we charge the wrong amount, charge after a timely cancellation, or cannot provide the paid agent for a material part of a paid month because of a service failure within our control, we refund the affected charge or the unused portion of that month. Fees for a month already provided are not refunded merely because an agent was not used or did not produce a particular number of leads or sales, except where law requires otherwise.</li>
+      <li>Full terms are in the <a href="{{ url_for('terms') }}#refunds">cancellation and refund section of the Terms of Service</a>.</li>
     </ul>
   </section>
 

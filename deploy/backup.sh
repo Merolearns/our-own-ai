@@ -130,3 +130,16 @@ PRUNE_SCRIPT="$(dirname "$0")/backup_prune.py"
 [ -f "$PRUNE_SCRIPT" ] || { log "ERROR: $PRUNE_SCRIPT not found"; exit 1; }
 log "pruning backups older than ${BACKUP_RETENTION_DAYS:-30} days"
 python3 "$PRUNE_SCRIPT" || { log "ERROR: backup retention prune failed"; exit 1; }
+
+# --- 4. Data retention purge ------------------------------------------------
+# Runs only after the verified upload + backup prune above, so a purge
+# failure never blocks the night's backup; it still fails loud in the
+# cron log. Periods live in store.RETENTION_DAYS and match the privacy
+# policy: traces/cache/guardrail 12 months, tickets/leads/bookings/
+# approvals/evals/monthly usage 24 months, rate-limit events 90 days.
+# Preview with: python -m tools.retention_purge --db <path> --dry-run
+log "running data retention purge"
+docker compose -f "$COMPOSE_FILE" exec -T agent-platform \
+  python -m tools.retention_purge --db "$DB_PATH" \
+  || { log "ERROR: data retention purge failed"; exit 1; }
+log "data retention purge ok"

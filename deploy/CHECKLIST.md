@@ -322,6 +322,17 @@ upload — backups older than 30 days are deleted from R2
 the newest backup is never deleted and mass-delete selections refuse
 loudly. Still owed: app-boot leg (procedure below, ready to run, not yet
 executed), GoatCounter DB not in backup scope (accepted).
+Data-retention purge wired into the same nightly run after the verified
+upload + prune (fail-loud): `python -m tools.retention_purge` inside the
+app container enforces `store.RETENTION_DAYS`, the same periods the
+privacy policy states — conversations/traces/cache/guardrail events
+12 months; tickets/leads/bookings/approvals/evals and monthly usage
+24 months; rate-limit events 90 days. Account/workspace/documents/
+chunks/consent records are deleted on owner workspace/account deletion,
+not by age; deleted data may remain in backups until the 30-day backup
+rotation. Preview: `python -m tools.retention_purge --db <path>
+--dry-run`. GoatCounter analytics has no automated purge yet (consent
+cookie 180 days, script loads only after Allow) — residual.
 
 App-boot restore leg — procedure-ready Dec 12, 2026, NOT yet run. Run on
 the VPS; production container/volume are never touched. Success = scratch
