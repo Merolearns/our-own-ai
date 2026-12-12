@@ -309,13 +309,14 @@ chat anonymously. What to know once it is live:
 `deploy/backup.sh` (nightly 03:30 UTC cron, installed by the deploy) backs
 up the SQLite DB only — the chunks table lives in the same DB file, and the
 model cache under /data/models is re-downloadable, so there is no separate
-vector-store step. The snapshot + integrity-check + restore procedure was
-verified locally (see reviews/REVIEW.md). The R2 upload leg needs the repo
-secrets `BACKUP_R2_ENDPOINT`, `BACKUP_R2_BUCKET`, `BACKUP_R2_ACCESS_KEY_ID`,
-`BACKUP_R2_SECRET_ACCESS_KEY` (SLATE already uses R2; a second bucket on the
-same account works). Until those secrets exist, the cron fails loudly in
-its log (exit non-zero, never a silent fake backup) — set them before real
-users touch the app.
+vector-store step. R2 upload leg is live (secrets set Dec 1, 2026).
+Restore drill PASSED Dec 11, 2026: latest object
+`agent-platform/backups/20261212T033001Z/app.db` (4,759,552 bytes) downloaded
+from bucket `agent-platform-backups`, restored into a scratch DB, integrity
+check ok, 0 FK violations, key counts present (users 4, leads 17, tickets 10,
+traces 303). 11 consecutive daily backups Dec 2-12 on record. Still owed:
+app-boot leg (scratch container /healthz + login), retention/pruning policy
+(none implemented yet), GoatCounter DB not in backup scope (accepted).
 
 ## 7. What is already verified (firsthand, Nov 8, 2026)
 - Full suite: 298 passed, 1 skipped (A10 rate limiting, not built in v1).

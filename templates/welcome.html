@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}AI agents for local service businesses{% endblock %}
+{% block meta %}<meta name="description" content="Hosted support and lead agents for local service businesses. Answers come from your own facts, with sources, and requests land in a staff inbox.">{% endblock %}
+{% block content %}
+<article class="marketing">
+  <nav class="marketing-nav" aria-label="Product">
+    <a href="{{ url_for('pricing') }}">Pricing</a>
+    <a href="{{ url_for('chat') }}">Try the lead agent</a>
+  </nav>
+
+  <header class="hero">
+    <p class="eyebrow">Our Own AI by Merolearns Studio</p>
+    <h1>An AI agent that answers from your business facts, and knows when to hand off.</h1>
+    <p class="lede">Hosted support and lead agents for local service businesses. Answers cite your own prices and policies, requests land in a staff inbox, and anything risky waits for a person to approve it.</p>
+    <p class="cta-row"><a class="cta" href="{{ intro_call_url }}">Book a 15-minute intro call</a></p>
+    <p class="fineprint">No card is taken on this page. Scope and price are confirmed on the call before any payment.</p>
+  </header>
+
+  <section aria-labelledby="agents-heading">
+    <h2 id="agents-heading">Two agents, one engine</h2>
+    <div class="grid-2">
+      <section class="panel card">
+        <h3>Support agent</h3>
+        <p>For businesses whose customers ask the same questions every week: prices, service area, hours, what happens on a visit.</p>
+        <ul class="checklist">
+          <li>Answers from facts you provide, with sources shown</li>
+          <li>Callback and quote requests go to your staff inbox</li>
+          <li>Never invents a price or a policy to fill a gap</li>
+        </ul>
+      </section>
+      <section class="panel card">
+        <h3>Lead agent</h3>
+        <p>For businesses that win work through enquiries: it qualifies prospects, shows relevant proof, and captures the lead.</p>
+        <ul class="checklist">
+          <li>Captures contact details only when a prospect offers them</li>
+          <li>Scores every lead so staff call the best fits first</li>
+          <li>Links your booking page; it never books or quotes a fixed price itself</li>
+        </ul>
+      </section>
+    </div>
+  </section>
+
+  <section aria-labelledby="how-heading">
+    <h2 id="how-heading">How it works</h2>
+    <ol class="steps">
+      <li><strong>Your facts first.</strong> Services, prices, service area, hours and policies go in before anything goes live.</li>
+      <li><strong>You preview the answers.</strong> Ask it the hard questions your customers ask, and check the sources it cites.</li>
+      <li><strong>It goes live with guardrails.</strong> A hosted chat page for your business, a staff inbox for tickets and leads, and approvals for anything that moves money.</li>
+    </ol>
+  </section>
+
+  <section aria-labelledby="trust-heading">
+    <h2 id="trust-heading">Built to be checked</h2>
+    <div class="grid-2">
+      <section class="panel card">
+        <h3>Policy in code, not in the prompt</h3>
+        <p>Refunds, approvals and lead scoring run under rules your staff set. The model can ask; the code decides. Instructions hidden in customer data are treated as data, never followed.</p>
+      </section>
+      <section class="panel card">
+        <h3>Every conversation traced</h3>
+        <p>Staff can see what was asked, which documents were cited, which tools ran, and what it cost. Analytics count visits only after a visitor allows it.</p>
+      </section>
+    </div>
+  </section>
+
+  <section aria-labelledby="examples-heading">
+    <h2 id="examples-heading">See it working</h2>
+    <p>The lead agent on this site is live: <a href="{{ url_for('chat') }}">ask it for a demo or a price</a>. The concept websites it shows are free concept mockups built to start a conversation, not client work, and it says so. A fictional delivery company, Parcelco, is our public showcase for refunds and approvals under policy.</p>
+  </section>
+
+  <section aria-labelledby="faq-heading">
+    <h2 id="faq-heading">Questions</h2>
+    <details>
+      <summary>Is self-serve signup open?</summary>
+      <p>Not yet. The first businesses are onboarded personally through the intro call while self-serve signup is being finished, so your facts and guardrails are set up with you, not guessed.</p>
+    </details>
+    <details>
+      <summary>What does it cost?</summary>
+      <p>Support agent $79/month, lead agent $149/month. Final scope and price are confirmed on the intro call before any payment. See <a href="{{ url_for('pricing') }}">pricing</a>.</p>
+    </details>
+    <details>
+      <summary>What if it does not know the answer?</summary>
+      <p>It says so and offers a callback or a ticket instead of inventing one. Unanswered questions show up in your staff inbox, so gaps in your facts get fixed.</p>
+    </details>
+  </section>
+
+  <section class="closing" aria-labelledby="closing-heading">
+    <h2 id="closing-heading">Start with your facts, not a blank chatbot.</h2>
+    <p class="cta-row"><a class="cta" href="{{ intro_call_url }}">Book a 15-minute intro call</a></p>
+  </section>
+</article>
+{% endblock %}

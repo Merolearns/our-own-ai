@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Pricing{% endblock %}
+{% block meta %}<meta name="description" content="Our Own AI pricing: support agent $79/month, lead agent $149/month. Final scope and price confirmed on a 15-minute intro call before any payment.">{% endblock %}
+{% block content %}
+<article class="marketing">
+  <nav class="marketing-nav" aria-label="Product">
+    <a href="{{ url_for('welcome') }}">Overview</a>
+    <a href="{{ url_for('chat') }}">Try the lead agent</a>
+  </nav>
+
+  <header class="hero">
+    <p class="eyebrow">Pricing</p>
+    <h1>One agent, one monthly price.</h1>
+    <p class="lede">Launch pricing in USD. Final scope and price are confirmed on the intro call before any payment, and no card is taken on this page.</p>
+  </header>
+
+  <div class="grid-2 price-grid">
+    <section class="panel card plan" aria-labelledby="support-plan">
+      <h2 id="support-plan">Support agent</h2>
+      <p class="price">$79<span>/month</span></p>
+      <p>Answers your customers' pricing and service questions from your own facts, and takes callback and quote requests.</p>
+      <ul class="checklist">
+        <li>One support agent on a hosted chat page</li>
+        <li>Answers with sources from your facts</li>
+        <li>Callback and quote tickets in a staff inbox</li>
+        <li>Guardrails, approvals and conversation traces</li>
+        <li>Consent-gated visit counting</li>
+      </ul>
+    </section>
+
+    <section class="panel card plan" aria-labelledby="lead-plan">
+      <h2 id="lead-plan">Lead agent</h2>
+      <p class="price">$149<span>/month</span></p>
+      <p>Qualifies prospects, shows relevant proof, captures and scores leads, and links your booking page.</p>
+      <ul class="checklist">
+        <li>One lead agent on a hosted chat page</li>
+        <li>Lead capture with scoring for your staff queue</li>
+        <li>Booking-page link; it never books or quotes a fixed price itself</li>
+        <li>Guardrails, approvals and conversation traces</li>
+        <li>Consent-gated visit counting</li>
+      </ul>
+    </section>
+  </div>
+
+  <section aria-labelledby="included-heading">
+    <h2 id="included-heading">How pricing stays honest</h2>
+    <ul class="checklist">
+      <li>Your conversation allowance is sized to your business and agreed in writing before launch. The agent pauses at its budget guard rather than surprising you with model bills.</li>
+      <li>Setup is done with you on the intro call: your facts, your guardrails, your preview answers.</li>
+      <li>Self-serve signup is not open yet, so there is nothing to buy on this page. The call confirms fit, scope and final price first.</li>
+    </ul>
+  </section>
+
+  <section class="closing" aria-labelledby="closing-heading">
+    <h2 id="closing-heading">Not sure which agent fits?</h2>
+    <p>Bring the questions your customers actually ask. We will map them to an agent, or tell you plainly if neither fits.</p>
+    <p class="cta-row"><a class="cta" href="{{ intro_call_url }}">Book a 15-minute intro call</a></p>
+  </section>
+</article>
+{% endblock %}

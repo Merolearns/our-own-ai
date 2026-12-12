@@ -42,6 +42,9 @@ PROMPTS_DIR = ROOT / "config" / "prompts"
 # Self-hosted, consent-gated analytics (GoatCounter). Empty = off:
 # no banner, no script, CSP unchanged. Set in the deploy compose.
 ANALYTICS_URL = os.environ.get("ANALYTICS_URL", "").rstrip("/")
+# The one public CTA on the product pages: a booking link the agent
+# and the marketing pages share. Nothing is sold on-page yet.
+INTRO_CALL_URL = "https://cal.com/merolearns/15-minute-intro-call"
 
 # One process serves every agent; the request Host header picks which one.
 # The model loads once, the agent switch is cheap (prompt + tools + corpus
@@ -92,6 +95,17 @@ AGENT_BRANDS = {
         "login_heading": "Log in to Merolearns Studio",
         "first_run_note": None,
     },
+}
+# Product marketing pages (/welcome, /pricing) wear the product
+# brand, not the host agent's, and count analytics under their own
+# namespace. They serve on the sales host only until a product
+# domain exists, so Parcelco/Scoopy customers never see them.
+PRODUCT_BRAND = {
+    "id": "product",
+    "name": "Our Own AI",
+    "title": "Our Own AI by Merolearns Studio",
+    "line": "Our Own AI",
+    "sub": "by Merolearns Studio",
 }
 
 
@@ -735,6 +749,29 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
             log.exception("health check failed")
             ready = False
         return jsonify({"ok": ready}), 200 if ready else 503
+
+    def product_page(template):
+        # Marketing pages live on the sales host only (the public,
+        # anonymous surface); every other host keeps its agent
+        # identity and 404s here. The pages run no model, so the
+        # demo-mode banner does not apply to them.
+        if resolve_agent(request.host) != "sales":
+            abort(404)
+        return render_template(
+            template,
+            brand=PRODUCT_BRAND,
+            agent_key="product",
+            demo_label=None,
+            intro_call_url=INTRO_CALL_URL,
+        )
+
+    @app.get("/welcome")
+    def welcome():
+        return product_page("welcome.html")
+
+    @app.get("/pricing")
+    def pricing():
+        return product_page("pricing.html")
 
     @app.route("/register", methods=["GET", "POST"])
     def register():

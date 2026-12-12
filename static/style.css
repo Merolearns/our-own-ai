@@ -156,3 +156,33 @@ summary { cursor: pointer; color: var(--kraft); }
 }
 .consent-banner p { margin: 0 0 .7rem; }
 .consent-actions { display: flex; gap: .6rem; }
+
+/* Product marketing pages (/welcome, /pricing): same depot, no
+   images or webfonts, so first paint stays inside CWV budgets. */
+.marketing { max-width: 880px; }
+.marketing-nav { display: flex; gap: 1.25rem; margin-bottom: 2rem; font-size: .95rem; }
+.hero { margin-bottom: 2.5rem; }
+.hero h1 { font-size: clamp(1.9rem, 5vw, 2.9rem); max-width: 22ch; }
+.eyebrow { margin: 0 0 .6rem; color: var(--kraft); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; font-size: .82rem; }
+.cta-row { margin: 1.25rem 0 .6rem; }
+.cta { display: inline-block; padding: .7rem 1.3rem; border-radius: 3px; background: var(--kraft); color: var(--paper-text); font-weight: 700; text-decoration: none; }
+.cta:hover { background: var(--kraft-deep); }
+.fineprint { color: var(--muted); font-size: .9rem; margin: 0; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.card { margin: 0; }
+.card h3 { color: var(--kraft); }
+.checklist { margin: .6rem 0 0; padding-left: 1.2rem; }
+.checklist li { margin: .35rem 0; }
+.steps { max-width: 68ch; padding-left: 1.4rem; }
+.steps li { margin: .6rem 0; }
+.marketing details { max-width: 68ch; margin: .6rem 0; padding: .7rem 1rem; background: var(--ink-raised); border: 1px solid var(--line); }
+.marketing details p { margin: .6rem 0 0; }
+.closing { margin-top: 2.5rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+.price-grid { align-items: stretch; margin-bottom: 1rem; }
+.plan h2 { margin-top: 0; }
+.price { font: 700 2.6rem/1.1 var(--serif); color: var(--kraft); margin: .4rem 0 .8rem; }
+.price span { font: 400 1rem var(--sans); color: var(--muted); }
+@media (max-width: 760px) {
+  .grid-2 { grid-template-columns: 1fr; }
+  .hero h1 { max-width: none; }
+}
