@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Billing{% endblock %}
+{% block content %}
+<h1>Billing</h1>
+{% if billing_enabled %}
+<p class="lede">Subscription state mirrored from Stripe. A published agent serves only while its business is entitled; past-due businesses keep serving through the grace window, then pause with data kept.</p>
+{% else %}
+<p class="lede">Billing is off. No business is charged and every published agent serves, exactly as before billing existed. This panel is read-only: it shows what each business's subscription state would mean once billing is turned on.</p>
+{% endif %}
+{% if tenants %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Business</th><th>Agent</th><th>Plan</th><th>Status</th><th>Paid through</th><th>Serving</th></tr></thead>
+  <tbody>
+  {% for tenant in tenants %}
+    {% set sub = tenant.subscription %}
+    <tr>
+      <td class="wide">{{ tenant.name }}<br><span class="muted">{{ tenant.slug }}</span></td>
+      <td>{{ tenant.agents | join(", ") or "—" }}</td>
+      <td>{% if sub and sub.plan %}{{ plans[sub.plan].label }} (${{ plans[sub.plan].amount_cents // 100 }}/mo){% else %}—{% endif %}{% if sub and sub.setup_fee_cents %}<br><span class="muted">setup ${{ "%.2f" | format(sub.setup_fee_cents / 100) }}</span>{% endif %}</td>
+      <td>{% if sub %}<span class="tag {{ 'ok' if sub.status in ('active', 'trialing') else 'warn' if sub.status == 'past_due' else 'bad' }}">{{ sub.status.replace("_", " ") }}</span>{% if sub.cancel_at_period_end %}<br><span class="muted">cancels at period end</span>{% endif %}{% if sub.flagged_for_review %}<br><span class="muted">flagged: {{ sub.flag_reason }}</span>{% endif %}{% else %}<span class="muted">no subscription</span>{% endif %}</td>
+      <td class="nowrap">{% if sub and sub.current_period_end %}{{ sub.current_period_end[:10] }}{% else %}—{% endif %}</td>
+      <td>{% if tenant.entitlement.entitled %}<span class="tag ok">serves</span>{% else %}<span class="tag bad">paused</span>{% endif %}<br><span class="muted">{{ tenant.entitlement.reason.replace("_", " ") }}{% if tenant.entitlement.grace_until %} until {{ tenant.entitlement.grace_until[:10] }}{% endif %}</span></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="empty">No businesses in scope yet.</p>
+{% endif %}
+{% endblock %}

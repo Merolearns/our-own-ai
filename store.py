@@ -344,6 +344,47 @@ CREATE TABLE IF NOT EXISTS consent_records (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_consent_user ON consent_records(user_id, created_at);
+
+-- Billing (docs/billing-design.md). Additive and inert: nothing reads
+-- these tables for serving unless BILLING_ENABLED=1, and no charge
+-- path exists. Stripe is the source of truth; these rows mirror it.
+-- No card fields, ever. tenants.stripe_customer_id is added by
+-- _ensure_column below so existing databases gain it in place.
+CREATE TABLE IF NOT EXISTS billing_subscriptions (
+    id INTEGER PRIMARY KEY,
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+    stripe_subscription_id TEXT UNIQUE NOT NULL,
+    stripe_price_id TEXT,
+    plan TEXT,
+    status TEXT NOT NULL DEFAULT 'incomplete',
+    current_period_end TEXT,
+    cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+    setup_fee_cents INTEGER,
+    past_due_since TEXT,
+    flagged_for_review INTEGER NOT NULL DEFAULT 0,
+    flag_reason TEXT,
+    last_event_created INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_billing_subs_tenant
+    ON billing_subscriptions(tenant_id, updated_at);
+
+-- Webhook idempotency ledger: one row per Stripe event id. The whole
+-- payload is never stored (PII); only the extracted IDs needed to
+-- reconcile. processed_at NULL means received but not yet handled,
+-- so a Stripe retry after a handler failure reprocesses instead of
+-- being swallowed as a duplicate.
+CREATE TABLE IF NOT EXISTS billing_events (
+    stripe_event_id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    tenant_id INTEGER,
+    stripe_customer_id TEXT,
+    stripe_subscription_id TEXT,
+    event_created INTEGER,
+    received_at TEXT NOT NULL,
+    processed_at TEXT
+);
 """
 
 # Published retention periods (privacy policy section 1.7). The nightly
@@ -522,6 +563,15 @@ def init_db(db_path) -> None:
         _ensure_column(conn, "leads", "decision_maker", "TEXT")
         _ensure_column(conn, "leads", "follow_up_due", "TEXT")
         _ensure_column(conn, "guardrail_events", "agent_id", "TEXT")
+        # Billing (docs/billing-design.md): the tenant's Stripe
+        # customer, unique when present. Additive; NULL for every
+        # tenant until checkout linking lands.
+        _ensure_column(conn, "tenants", "stripe_customer_id", "TEXT")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_tenants_stripe_customer "
+            "ON tenants(stripe_customer_id) "
+            "WHERE stripe_customer_id IS NOT NULL"
+        )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_traces_agent "
             "ON traces(agent_id, created_at)"
@@ -1912,6 +1962,189 @@ def user_tenant_ids(db_path, user_id):
         ]
 
 
+# Billing (docs/billing-design.md) --------------------------------------
+# Mirror-only storage: Stripe owns subscription state, webhooks write
+# it here, entitlement derives from the latest row. No function here
+# talks to Stripe or moves money.
+
+
+def link_stripe_customer(db_path, tenant_id, stripe_customer_id) -> bool:
+    """Attach a Stripe customer to a tenant. First link wins: a tenant
+    already linked to a different customer, or a customer already
+    linked to a different tenant, is refused (returns False) so a
+    stray webhook can never re-point billing at another business."""
+    if not stripe_customer_id:
+        return False
+    with _connect(db_path) as conn:
+        tenant = conn.execute(
+            "SELECT stripe_customer_id FROM tenants WHERE id = ?", (tenant_id,)
+        ).fetchone()
+        if tenant is None:
+            return False
+        if tenant[0]:
+            return tenant[0] == stripe_customer_id
+        owner = conn.execute(
+            "SELECT id FROM tenants WHERE stripe_customer_id = ?",
+            (stripe_customer_id,),
+        ).fetchone()
+        if owner is not None:
+            return False
+        conn.execute(
+            "UPDATE tenants SET stripe_customer_id = ?, updated_at = ?"
+            " WHERE id = ?",
+            (stripe_customer_id, _utc_now(), tenant_id),
+        )
+        return True
+
+
+def tenant_by_stripe_customer(db_path, stripe_customer_id):
+    if not stripe_customer_id:
+        return None
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM tenants WHERE stripe_customer_id = ?",
+            (stripe_customer_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def get_billing_subscription(db_path, stripe_subscription_id):
+    if not stripe_subscription_id:
+        return None
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM billing_subscriptions"
+            " WHERE stripe_subscription_id = ?",
+            (stripe_subscription_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def latest_billing_subscription(db_path, tenant_id):
+    """The tenant's effective subscription: most recently updated row.
+    One active subscription per tenant in v1; the schema already
+    allows a second agent to add a second row later."""
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM billing_subscriptions WHERE tenant_id = ?"
+            " ORDER BY updated_at DESC, id DESC LIMIT 1",
+            (tenant_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+_BILLING_SUB_FIELDS = (
+    "tenant_id", "stripe_price_id", "plan", "status",
+    "current_period_end", "cancel_at_period_end", "setup_fee_cents",
+    "past_due_since", "flagged_for_review", "flag_reason",
+    "last_event_created",
+)
+
+
+def save_billing_subscription(db_path, stripe_subscription_id, **fields):
+    """Insert or mirror-update one subscription row by Stripe id.
+
+    Only fields passed are written on update, so a checkout event can
+    fill plan/setup fee without downgrading a status a subscription
+    event already mirrored. Returns the stored row."""
+    unknown = set(fields) - set(_BILLING_SUB_FIELDS)
+    if unknown:
+        raise ValueError(f"unknown billing subscription fields: {sorted(unknown)}")
+    now = _utc_now()
+    with _connect(db_path) as conn:
+        existing = conn.execute(
+            "SELECT id FROM billing_subscriptions"
+            " WHERE stripe_subscription_id = ?",
+            (stripe_subscription_id,),
+        ).fetchone()
+        if existing is None:
+            if "tenant_id" not in fields:
+                raise ValueError("tenant_id is required for a new subscription")
+            columns = ["stripe_subscription_id", *fields, "created_at", "updated_at"]
+            marks = ", ".join("?" for _ in columns)
+            conn.execute(
+                f"INSERT INTO billing_subscriptions ({', '.join(columns)})"
+                f" VALUES ({marks})",
+                [stripe_subscription_id, *fields.values(), now, now],
+            )
+        elif fields:
+            assignments = ", ".join(f"{name} = ?" for name in fields)
+            conn.execute(
+                f"UPDATE billing_subscriptions SET {assignments},"
+                " updated_at = ? WHERE stripe_subscription_id = ?",
+                [*fields.values(), now, stripe_subscription_id],
+            )
+        row = conn.execute(
+            "SELECT * FROM billing_subscriptions"
+            " WHERE stripe_subscription_id = ?",
+            (stripe_subscription_id,),
+        ).fetchone()
+        return dict(row)
+
+
+def record_billing_event(
+    db_path, stripe_event_id, event_type, tenant_id=None,
+    stripe_customer_id=None, stripe_subscription_id=None,
+    event_created=None,
+) -> bool:
+    """Ledger insert-or-ignore. True when this delivery is new (or a
+    retry of an event whose handling never completed); False when the
+    event was already processed — a duplicate delivery is a no-op."""
+    with _connect(db_path) as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO billing_events (stripe_event_id, type,"
+            " tenant_id, stripe_customer_id, stripe_subscription_id,"
+            " event_created, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                stripe_event_id, event_type, tenant_id, stripe_customer_id,
+                stripe_subscription_id, event_created, _utc_now(),
+            ),
+        )
+        row = conn.execute(
+            "SELECT processed_at FROM billing_events"
+            " WHERE stripe_event_id = ?",
+            (stripe_event_id,),
+        ).fetchone()
+        return row is not None and row[0] is None
+
+
+def mark_billing_event_processed(db_path, stripe_event_id, tenant_id=None):
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE billing_events SET processed_at = ?,"
+            " tenant_id = COALESCE(?, tenant_id)"
+            " WHERE stripe_event_id = ?",
+            (_utc_now(), tenant_id, stripe_event_id),
+        )
+
+
+def list_billing_overview(db_path, tenant_ids=None):
+    """Tenants with their latest subscription, for the staff panel.
+    tenant_ids=None means every tenant (platform staff); a set scopes
+    to those tenants only."""
+    with _connect(db_path) as conn:
+        if tenant_ids is None:
+            tenants = _rows(
+                conn.execute("SELECT * FROM tenants ORDER BY id")
+            )
+        elif tenant_ids:
+            marks = _placeholders(sorted(tenant_ids))
+            tenants = _rows(
+                conn.execute(
+                    f"SELECT * FROM tenants WHERE id IN ({marks}) ORDER BY id",
+                    sorted(tenant_ids),
+                )
+            )
+        else:
+            tenants = []
+    for tenant in tenants:
+        tenant["subscription"] = latest_billing_subscription(
+            db_path, tenant["id"]
+        )
+        tenant["agents"] = list_agents_for_tenant(db_path, tenant["id"])
+    return tenants
+
+
 def migrate_seed_agent(db_path, slug, old_prompt_version, new_prompt_version, seed_config):
     """Step-3 seed migration for tenants 1-3, idempotent: move the
     prompt version to the template prompt only when the row still
@@ -2221,6 +2454,14 @@ def export_tenant_data(db_path, tenant_id, requesting_user_id=None):
                 "SELECT * FROM usage_monthly WHERE tenant_id = ? ORDER BY month",
                 (tenant_id,),
             ),
+            # The workspace's own billing mirror (plan/status/period);
+            # the webhook ledger is internal and stays out.
+            "billing_subscriptions": _export_rows(
+                conn,
+                "SELECT * FROM billing_subscriptions WHERE tenant_id = ?"
+                " ORDER BY id",
+                (tenant_id,),
+            ),
             "orders": _export_rows(
                 conn,
                 "SELECT o.* FROM orders o JOIN users u ON u.id = o.user_id"
@@ -2483,6 +2724,16 @@ def delete_tenant_data(db_path, tenant_id, account_user_id=None):
             delete(
                 "usage_monthly",
                 "DELETE FROM usage_monthly WHERE tenant_id = ?",
+                (tenant_id,),
+            )
+            delete(
+                "billing_subscriptions",
+                "DELETE FROM billing_subscriptions WHERE tenant_id = ?",
+                (tenant_id,),
+            )
+            delete(
+                "billing_events",
+                "DELETE FROM billing_events WHERE tenant_id = ?",
                 (tenant_id,),
             )
             delete(

@@ -1,6 +1,20 @@
 # Our Own AI — Billing Design (Dec 12, 2026)
 
-Design only. No Stripe account, no keys, no charge path exists.
+Implementation status (Dec 12, 2026): free build steps 1–2 and the
+read-only half of step 3 are built and inert — additive schema
+(`billing_subscriptions`, `billing_events`,
+`tenants.stripe_customer_id`), the state machine + entitlement gate
+behind `BILLING_ENABLED` (off = today's behavior exactly; the
+showcase template is never billed), the signature-verified webhook
+endpoint with the idempotency ledger (`billing.py`, stdlib HMAC, no
+SDK), and a read-only staff panel at `/staff/billing`. Still not
+built: checkout-link creation, the owner portal route, and
+reconciliation — all wait on the owner-word items below. Flipping
+the flag before seed tenants (Scoopy, Sales) hold subscriptions
+would pause their agents, so the flip is part of the live procedure,
+not a standalone switch.
+
+Design only beyond that. No Stripe account, no keys, no charge path exists.
 Nothing in this doc authorizes spend: Stripe account creation,
 live keys, and the first live charge are owner-word items
 (`docs/launch-gates.md` R17, money list item 6). This doc is

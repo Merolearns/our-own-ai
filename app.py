@@ -30,6 +30,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 import auth
+import billing
 import cache
 import errtrack
 import guardrails
@@ -1149,6 +1150,21 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             session[key] = store.ensure_anonymous_user(db_path, agent)
         return session[key], "anonymous"
 
+    def billing_blocked(slug):
+        """True when billing is on and this agent's tenant is not
+        entitled: public chat surfaces serve the plain unavailable
+        page, exactly like a paused agent. Flag off (production
+        today) this is always False and nothing changes. Owner
+        preview and staff inboxes are never gated."""
+        return not billing.agent_entitled(db_path, slug)
+
+    def unavailable_page(slug):
+        return render_template(
+            "error.html", code=404,
+            message="This assistant is temporarily unavailable.",
+            brand=agent_brand(db_path, slug), agent_key=slug,
+        ), 404
+
     @app.after_request
     def security_headers(response):
         # /embed/<slug> is the only frameable route family (design
@@ -1190,6 +1206,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             # link them where they resolve.
             "legal_links": resolve_agent(request.host, db_path) == "sales",
             "legal_effective_date": LEGAL_EFFECTIVE_DATE,
+            "billing_enabled": billing.enabled(),
         }
 
     @app.get("/favicon.ico")
@@ -1387,6 +1404,8 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
     @chat_access
     def chat():
         agent = resolve_agent(request.host, db_path)
+        if billing_blocked(agent):
+            return unavailable_page(agent)
         user_id, _role = chat_identity(agent)
         if "chat_id" not in session:
             session["chat_id"] = uuid.uuid4().hex
@@ -1404,10 +1423,12 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
     @app.post("/api/chat")
     @chat_access
     def api_chat():
+        agent = resolve_agent(request.host, db_path)
+        if billing_blocked(agent):
+            abort(404)
         text, error = _message_or_error()
         if error:
             return error
-        agent = resolve_agent(request.host, db_path)
         user_id, role = chat_identity(agent)
         if "chat_id" not in session:
             session["chat_id"] = uuid.uuid4().hex
@@ -1710,6 +1731,63 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
         else:
             flash("That status change didn't apply.", "error")
         return redirect(url_for("ticket_detail", ticket_id=ticket_id))
+
+    # --- Billing (docs/billing-design.md, inert until the flag) -------
+    # No Stripe account or keys exist yet. The webhook refuses while
+    # BILLING_ENABLED is off, and fails closed without a webhook
+    # secret; the panel is read-only and creates no checkout links.
+
+    @app.post("/billing/webhook")
+    @csrf.exempt
+    def billing_webhook():
+        if not billing.enabled():
+            abort(404)
+        secret = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
+        if not secret:
+            log.error("billing webhook received but no secret configured")
+            return jsonify({"error": "billing not configured"}), 503
+        payload = request.get_data(cache=False)
+        if not billing.verify_signature(
+            payload, request.headers.get("Stripe-Signature", ""), secret
+        ):
+            return jsonify({"error": "bad signature"}), 400
+        try:
+            event = json.loads(payload)
+        except ValueError:
+            return jsonify({"error": "bad payload"}), 400
+        if not isinstance(event, dict) or not event.get("id") \
+                or not event.get("type"):
+            return jsonify({"error": "bad payload"}), 400
+        try:
+            billing.process_event(db_path, event)
+        except Exception:
+            # Ledger row stays unprocessed, so Stripe's retry
+            # reprocesses instead of being swallowed as a duplicate.
+            log.exception("billing webhook handling failed")
+            return jsonify({"error": "handling failed"}), 500
+        return jsonify({"received": True}), 200
+
+    @app.get("/staff/billing")
+    @staff_required
+    def staff_billing():
+        include_all, agent_ids = staff_scope(db_path)
+        if include_all:
+            tenants = store.list_billing_overview(db_path)
+        else:
+            row = agent_row(db_path, resolve_agent(request.host, db_path))
+            tenants = store.list_billing_overview(
+                db_path, tenant_ids={row["tenant_id"]} if row else set()
+            )
+        for tenant in tenants:
+            tenant["entitlement"] = billing.entitlement(
+                tenant["subscription"]
+            )
+        return render_template(
+            "billing.html",
+            tenants=tenants,
+            billing_enabled=billing.enabled(),
+            plans=billing.PLANS,
+        )
 
     # --- Signup + onboarding (design section 3, step 6) -----------------
     # Platform-host routes: like the marketing pages they live on the
@@ -2300,9 +2378,10 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
     @app.get("/t/<slug>")
     def tenant_chat(slug):
         row = tenant_route_agent(slug)
-        if row["status"] != "published":
-            # Owners preview a draft/paused agent; everyone else gets
-            # the plain unavailable page (design sections 3.5/6).
+        if row["status"] != "published" or billing_blocked(slug):
+            # Owners preview a draft/paused/unentitled agent; everyone
+            # else gets the plain unavailable page (design 3.5/6,
+            # billing state machine). Staff inboxes stay readable.
             if request.args.get("preview") is not None and session.get("user_id"):
                 owned_agent(slug)
                 if store.list_documents(db_path, slug):
@@ -2326,7 +2405,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
     @app.post("/api/t/<slug>/chat")
     def tenant_chat_api(slug):
         row = tenant_route_agent(slug)
-        if row["status"] != "published":
+        if row["status"] != "published" or billing_blocked(slug):
             abort(404)
         if session.get("user_id"):
             user_id, role = session["user_id"], session["role"]
@@ -2354,9 +2433,10 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
     def embed(slug):
         row = tenant_route_agent(slug)
         origins = row["config"].get("allowed_origins") or []
-        if row["status"] != "published" or not origins:
-            # Widget disabled (no allowed origins) or not live: the
-            # only frameable route family still refuses framing.
+        if row["status"] != "published" or not origins or billing_blocked(slug):
+            # Widget disabled (no allowed origins), not live, or not
+            # entitled: the only frameable route family still refuses
+            # framing.
             g.frame_ancestors = "'none'"
             return render_template(
                 "error.html", code=404,
@@ -2376,7 +2456,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
         # browser sends one, must be an allowed origin or this host.
         row = tenant_route_agent(slug)
         origins = row["config"].get("allowed_origins") or []
-        if row["status"] != "published" or not origins:
+        if row["status"] != "published" or not origins or billing_blocked(slug):
             abort(404)
         if request.headers.get("X-Embed-Chat") != "1":
             return jsonify({"error": "embed marker missing"}), 403
