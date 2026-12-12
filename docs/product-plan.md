@@ -122,8 +122,18 @@ and approvals. Parcelco stays the public showcase.
 
 ## Valuation honesty
 
-"$100k+ if sold" is the target, not a claim. What makes it
-real: paying businesses, retained usage, and the moat already
+Owner correction Dec 11, 2026: the target is millions — a
+business that can plausibly reach seven-figure value, not
+$100k. Millions is the target, never a claim until revenue and
+users prove it. Scale math at launch pricing (Support $79/mo,
+Lead $149/mo, blended ~$115/mo): $1M ARR needs roughly 725
+paying businesses; $100k ARR needs roughly 73. The wedge is
+local service businesses reached through the sales-machine
+pipeline (free demo first, agent as the recurring-revenue
+layer); expansion comes from multiple agents per business,
+the embeddable widget on every client site, and vertical
+templates. What makes it acquisition-ready: paying businesses,
+retained usage, clean multi-tenancy, and the moat already
 built (guardrails, evals gate, policy engine, traces). Every
 milestone report states real users, real leads, and real
 revenue only.
