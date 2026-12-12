@@ -1766,3 +1766,133 @@ def migrate_seed_agent(db_path, slug, old_prompt_version, new_prompt_version, se
                     slug,
                 ),
             )
+
+
+# Onboarding writes (multi-tenancy steps 5-6, design section 3) -------------
+# Unlike the seed functions above, these are owner-driven writes: they
+# create real tenants/agents and update them. Brand/config JSON goes
+# through the same secret-shape scrub as the seed write site.
+
+
+def slug_taken(db_path, slug) -> bool:
+    """A slug is taken when any agent or tenant already carries it —
+    agent slugs are the engine partition key and tenant slugs share
+    the URL space, so both namespaces block reuse."""
+    with _connect(db_path) as conn:
+        return bool(
+            conn.execute(
+                "SELECT 1 FROM agents WHERE id = ?"
+                " UNION SELECT 1 FROM tenants WHERE slug = ?",
+                (slug, slug),
+            ).fetchone()
+        )
+
+
+def create_tenant(db_path, slug, name) -> int:
+    """Create a tenant; ValueError when the slug is taken."""
+    now = _utc_now()
+    with _connect(db_path) as conn:
+        try:
+            cur = conn.execute(
+                "INSERT INTO tenants (slug, name, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?)",
+                (slug, name, now, now),
+            )
+            return cur.lastrowid
+        except sqlite3.IntegrityError:
+            raise ValueError("slug taken")
+
+
+def create_agent(
+    db_path, slug, tenant_id, template, prompt_version, brand, config,
+    status="draft",
+) -> None:  # fmt: skip
+    """Create one agent row (draft by default: onboarding agents are
+    unreachable publicly until the publish gate passes)."""
+    now = _utc_now()
+    with _connect(db_path) as conn:
+        try:
+            conn.execute(
+                "INSERT INTO agents (id, tenant_id, template, status,"
+                " prompt_version, doc_version, routing_version, brand_json,"
+                " config_json, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?)",
+                (
+                    slug,
+                    tenant_id,
+                    template,
+                    status,
+                    prompt_version,
+                    _redact_text(json.dumps(brand, sort_keys=True)),
+                    _redact_text(json.dumps(config, sort_keys=True)),
+                    now,
+                    now,
+                ),
+            )
+        except sqlite3.IntegrityError:
+            raise ValueError("slug taken")
+
+
+def update_agent(db_path, slug, brand=None, config=None, status=None,
+                 bump_doc_version=False) -> None:  # fmt: skip
+    """Owner edit of one agent: brand/config replace wholesale (the
+    caller merges), status flips draft/published/paused, and publish
+    bumps doc_version so the cache partition rolls for this tenant
+    only (design sections 3.5/5.3)."""
+    sets, params = ["updated_at = ?"], [_utc_now()]
+    if brand is not None:
+        sets.append("brand_json = ?")
+        params.append(_redact_text(json.dumps(brand, sort_keys=True)))
+    if config is not None:
+        sets.append("config_json = ?")
+        params.append(_redact_text(json.dumps(config, sort_keys=True)))
+    if status is not None:
+        sets.append("status = ?")
+        params.append(status)
+    if bump_doc_version:
+        sets.append("doc_version = doc_version + 1")
+    params.append(slug)
+    with _connect(db_path) as conn:
+        conn.execute(
+            f"UPDATE agents SET {', '.join(sets)} WHERE id = ?", params
+        )
+
+
+def list_tenants_for_user(db_path, user_id):
+    """Tenants the user belongs to, with their membership role."""
+    with _connect(db_path) as conn:
+        return _rows(
+            conn.execute(
+                "SELECT t.*, m.role AS membership_role FROM tenants t"
+                " JOIN memberships m ON m.tenant_id = t.id"
+                " WHERE m.user_id = ? ORDER BY t.id",
+                (user_id,),
+            )
+        )
+
+
+def upsert_document(db_path, agent_id, doc_id, title, source, markdown) -> None:
+    """Owner document write (source 'form'/'upload'). The caller runs
+    the secret screen before this; a screened-out document is never
+    stored. Owner rows are never overwritten by seeding."""
+    content_hash = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
+    with _connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO documents (agent_id, doc_id, title, source, markdown,"
+            " content_hash, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(agent_id, doc_id) DO UPDATE SET"
+            " title = excluded.title, source = excluded.source,"
+            " markdown = excluded.markdown,"
+            " content_hash = excluded.content_hash,"
+            " updated_at = excluded.updated_at",
+            (agent_id, doc_id, title, source, markdown, content_hash, _utc_now()),
+        )
+
+
+def get_document(db_path, agent_id, doc_id):
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM documents WHERE agent_id = ? AND doc_id = ?",
+            (agent_id, doc_id),
+        ).fetchone()
+        return dict(row) if row else None

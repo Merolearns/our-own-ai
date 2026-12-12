@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}{{ tenant.name }} documents{% endblock %}
+{% block content %}
+<article class="marketing">
+  <nav class="marketing-nav" aria-label="Onboarding">
+    <a href="{{ url_for('onboarding_home') }}">Your agents</a>
+    <a href="{{ url_for('onboarding_facts', slug=agent_row.id) }}">Facts</a>
+    <a href="{{ url_for('onboarding_preview', slug=agent_row.id) }}">Preview</a>
+    <a href="{{ url_for('onboarding_embed', slug=agent_row.id) }}">Website widget</a>
+  </nav>
+  <h1>{{ tenant.name }} documents</h1>
+  <p>The agent answers from these documents and cites them. Every document is screened for secret-like values at save time; a document that looks like it holds a password or key is refused and nothing is stored. Re-publish after saving to apply changes live.</p>
+
+  {% for document in documents %}
+  <section class="panel card">
+    <h2>{{ document.title }} <span class="tag">{{ document.doc_id }}</span></h2>
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="doc_id" value="{{ document.doc_id }}">
+      <label class="sr" for="md-{{ document.doc_id }}">{{ document.title }} markdown</label>
+      <textarea id="md-{{ document.doc_id }}" name="markdown" rows="8">{{ document.markdown }}</textarea>
+      <button class="primary">Save {{ document.doc_id }}</button>
+    </form>
+  </section>
+  {% endfor %}
+
+  <section class="panel card">
+    <h2>Add a document</h2>
+    <form method="post" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="doc_id">Document name <span class="muted">like policies.md</span></label>
+      <input id="doc_id" name="doc_id">
+      <label for="markdown">Markdown</label>
+      <textarea id="markdown" name="markdown" rows="8"></textarea>
+      <label for="upload">Or upload a markdown/text file (64 KB max)</label>
+      <input id="upload" name="upload" type="file" accept=".md,.txt,text/markdown,text/plain">
+      <button class="primary">Add document</button>
+    </form>
+  </section>
+</article>
+{% endblock %}

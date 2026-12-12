@@ -4,14 +4,17 @@ import getpass
 import json
 import logging
 import os
+import re
 import secrets
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 from flask import (
     Flask,
     abort,
+    g,
     current_app,
     flash,
     jsonify,
@@ -31,6 +34,7 @@ import cache
 import guardrails
 import llm
 import oauth
+import onboarding
 import rag
 import router
 import store
@@ -1056,7 +1060,8 @@ def seed_accounts(db_path):
                 store.seed_parcelco(db_path, user_id)
 
 
-def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
+def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
+               publish_eval_runner=None):  # fmt: skip
     db_path = db_path or os.environ.get("AGENT_DB") or str(ROOT / "data" / "agent.db")
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     store.init_db(db_path)
@@ -1086,8 +1091,12 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE") == "1",
     )
-    CSRFProtect(app)
+    csrf = CSRFProtect(app)
     signer = URLSafeTimedSerializer(secret, salt="refund-confirm")
+    embed_signer = URLSafeTimedSerializer(secret, salt="embed-chat")
+    # Publish gate runner; tests stub it, production runs the real
+    # template suite (onboarding.run_publish_evals). No skip path.
+    publish_eval_runner = publish_eval_runner or onboarding.run_publish_evals
     # The startup agent is the default (Parcelco) and the only agent with a
     # refund-confirm flow; the chat path resolves the agent per request.
     default_agent = load_active()["agent"]
@@ -1119,9 +1128,13 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
 
     @app.after_request
     def security_headers(response):
+        # /embed/<slug> is the only frameable route family (design
+        # section 4): its view sets g.frame_ancestors to the tenant's
+        # exact allowed origins. Every other route keeps 'none'.
+        frame_ancestors = getattr(g, "frame_ancestors", "'none'")
         csp = (
             "default-src 'self'; form-action 'self'; "
-            "frame-ancestors 'none'; base-uri 'none'"
+            f"frame-ancestors {frame_ancestors}; base-uri 'none'"
         )
         if ANALYTICS_URL:
             # Consent-gated analytics (self-hosted GoatCounter): the
@@ -1148,6 +1161,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
             "brand": agent_brand(db_path, resolve_agent(request.host, db_path)),
             "google_oauth": google_oauth is not None,
             "analytics_url": ANALYTICS_URL,
+            "analytics_path": None,
             "agent_key": resolve_agent(request.host, db_path),
         }
 
@@ -1351,68 +1365,14 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
     @app.post("/api/chat")
     @chat_access
     def api_chat():
-        text = ((request.get_json(silent=True) or {}).get("message") or "").strip()
-        if not text:
-            return jsonify({"error": "Type a message first."}), 400
-        if len(text) > MAX_MESSAGE_CHARS:
-            return jsonify(
-                {"error": f"Keep messages under {MAX_MESSAGE_CHARS} characters."}
-            ), 400
+        text, error = _message_or_error()
+        if error:
+            return error
         agent = resolve_agent(request.host, db_path)
         user_id, role = chat_identity(agent)
-        # A10, tenant-scoped (design section 5.1): per-IP bucket for
-        # anonymous traffic, per-user bucket for signed-in traffic,
-        # plus a tenant-wide burst cap — all keyed by agent slug, so
-        # one tenant's flood locks out nobody else. Counted atomically
-        # before the turn runs; a tripped limit queues nothing and
-        # calls no model, and blocked hits are recorded nowhere.
-        if role == "anonymous":
-            identity_bucket = f"t:{agent}:anon-ip:{request.remote_addr or 'unknown'}"
-        else:
-            identity_bucket = f"t:{agent}:user:{user_id}"
-        allowed, retry_after = store.rate_limit_hit_multi(
-            db_path,
-            [
-                (identity_bucket, RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_SECONDS),
-                (f"t:{agent}:all", TENANT_RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_SECONDS),
-            ],
-        )
-        if not allowed:
-            _safe(
-                store.log_guardrail_event,
-                db_path,
-                user_id,
-                "L6",
-                "blocked",
-                "rate-limit",
-                {"bucket": "anonymous-ip" if role == "anonymous" else "user"},
-                agent_id=agent,
-            )
-            response = jsonify({"error": RATE_LIMITED})
-            response.headers["Retry-After"] = str(retry_after)
-            return response, 429
         if "chat_id" not in session:
             session["chat_id"] = uuid.uuid4().hex
-        turn = run_turn(
-            db_path,
-            agent,
-            {"id": user_id, "role": role},
-            text,
-            session["chat_id"],
-            client_factory,
-            active_embedder,
-            reranker,
-        )
-        pending = turn.pop("pending_refund")
-        if pending:
-            turn["confirm"] = {
-                "display": pending["display"],
-                "order_id": pending["order_id"],
-                "token": signer.dumps(
-                    {**pending, "uid": user_id, "trace": turn["trace_id"]}
-                ),
-            }
-        return jsonify(turn)
+        return _chat_turn(agent, user_id, role, text, session["chat_id"])
 
     @app.post("/api/refund/confirm")
     @login_required
@@ -1629,6 +1589,608 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
         else:
             flash("That status change didn't apply.", "error")
         return redirect(url_for("leads"))
+
+    # --- Signup + onboarding (design section 3, step 6) -----------------
+    # Platform-host routes: like the marketing pages they live on the
+    # sales host until a product domain exists. Signup is owner-assisted
+    # until mail sending lands (design section 9.2): no email
+    # verification, no password reset, no invites — the copy says so.
+
+    def platform_host_only():
+        if resolve_agent(request.host, db_path) != "sales":
+            abort(404)
+
+    def owned_agent(slug):
+        """Agent row the signed-in user owns (membership on its tenant),
+        else 404 — another tenant's onboarding is not theirs to see."""
+        row = agent_row(db_path, slug)
+        if row is None or not store.membership_role(
+            db_path, row["tenant_id"], session.get("user_id")
+        ):
+            abort(404)
+        return row
+
+    def onboarding_context(row, **extra):
+        tenant = store.get_tenant_by_id(db_path, row["tenant_id"])
+        return {
+            "brand": PRODUCT_BRAND,
+            "agent_key": "product",
+            "demo_label": None,
+            "intro_call_url": INTRO_CALL_URL,
+            "agent_row": row,
+            "tenant": tenant,
+            "facts": agent_facts(db_path, row["id"]),
+            "templates": onboarding.TEMPLATES,
+            **extra,
+        }
+
+    @app.route("/signup", methods=["GET", "POST"])
+    def signup():
+        platform_host_only()
+        if session.get("user_id"):
+            return redirect(url_for("onboarding_home"))
+        error = None
+        if request.method == "POST":
+            username = request.form.get("username", "").strip()
+            password = request.form.get("password", "")
+            email = request.form.get("email", "").strip() or None
+            allowed, _retry = store.rate_limit_hit_multi(
+                db_path,
+                [(f"signup-ip:{request.remote_addr or 'unknown'}", 10, 3600)],
+            )
+            if not allowed:
+                error = "Too many signups from this connection. Try again later."
+            elif not username or len(username) > USERNAME_MAX:
+                error = f"Enter a username of up to {USERNAME_MAX} characters."
+            elif len(password) < PASSWORD_MIN:
+                error = f"Use a password of at least {PASSWORD_MIN} characters."
+            elif email and "@" not in email:
+                error = "That email doesn't look right, or leave it blank."
+            else:
+                try:
+                    user_id = store.create_user(
+                        db_path, username, auth.hash_password(password),
+                        email=email,
+                    )
+                except ValueError:
+                    error = "That username or email is taken. Choose another."
+                else:
+                    session.clear()
+                    session.update(
+                        user_id=user_id, username=username, role="customer"
+                    )
+                    return redirect(url_for("onboarding_home"))
+        return render_template(
+            "signup.html", brand=PRODUCT_BRAND, agent_key="product",
+            demo_label=None, intro_call_url=INTRO_CALL_URL, error=error,
+        ), 400 if error else 200
+
+    @app.get("/onboarding")
+    @login_required
+    def onboarding_home():
+        platform_host_only()
+        tenants = store.list_tenants_for_user(db_path, session["user_id"])
+        businesses = []
+        for tenant in tenants:
+            for slug in store.list_agents_for_tenant(db_path, tenant["id"]):
+                row = store.get_agent(db_path, slug)
+                documents = store.list_documents(db_path, slug)
+                if row["status"] == "published":
+                    next_step = "Live. Add the widget to your website."
+                elif row["status"] == "paused":
+                    next_step = "Paused. Publish again when you are ready."
+                elif not documents:
+                    next_step = "Add your facts and documents."
+                else:
+                    next_step = "Preview the answers, then publish."
+                businesses.append(
+                    {"tenant": tenant, "agent": row, "next_step": next_step}
+                )
+        return render_template(
+            "onboarding.html", brand=PRODUCT_BRAND, agent_key="product",
+            demo_label=None, intro_call_url=INTRO_CALL_URL,
+            businesses=businesses, templates=onboarding.TEMPLATES,
+            fact_fields=onboarding.FACT_FIELDS,
+            document_fields=onboarding.DOCUMENT_FIELDS,
+        )
+
+    @app.post("/onboarding/business")
+    @login_required
+    def onboarding_create_business():
+        platform_host_only()
+        template = request.form.get("template", "")
+        if template not in onboarding.TEMPLATES:
+            flash("Choose the support agent or the lead agent.", "error")
+            return redirect(url_for("onboarding_home"))
+        facts = {
+            key: request.form.get(key, "").strip()
+            for key, _label, _req, _hint in onboarding.FACT_FIELDS[template]
+        }
+        missing = [
+            label
+            for key, label, required, _hint in onboarding.FACT_FIELDS[template]
+            if required and not facts.get(key)
+        ]
+        if missing:
+            flash(f"Missing required facts: {', '.join(missing)}.", "error")
+            return redirect(url_for("onboarding_home"))
+        try:
+            slug = onboarding.validate_slug(
+                request.form.get("slug") or onboarding.suggest_slug(
+                    facts["business_name"]
+                )
+            )
+            facts = validate_tenant_facts(
+                onboarding.default_facts(template, facts)
+            )
+        except ValueError as error:
+            flash(str(error), "error")
+            return redirect(url_for("onboarding_home"))
+        if store.slug_taken(db_path, slug):
+            flash("That address is taken. Choose another slug.", "error")
+            return redirect(url_for("onboarding_home"))
+        doc_fields = {
+            doc_id: request.form.get(f"doc:{doc_id}", "")
+            for doc_id, _title, _label in onboarding.DOCUMENT_FIELDS
+        }
+        documents = onboarding.generated_documents(template, facts, doc_fields)
+        try:
+            for doc_id, _title, markdown in documents:
+                onboarding.screen_document(doc_id, markdown)
+        except ValueError as error:
+            flash(f"That document was refused and nothing was saved: {error}", "error")
+            return redirect(url_for("onboarding_home"))
+        tenant_id = store.create_tenant(db_path, slug, facts["business_name"])
+        config = {
+            "agent": slug,
+            "doc_version": 1,
+            "routing_version": 1,
+            "prompt_version": onboarding.TEMPLATES[template]["prompt_version"],
+            "facts": facts,
+            "anonymous_chat": onboarding.TEMPLATES[template]["anonymous_chat"],
+            "allowed_origins": [],
+        }
+        store.create_agent(
+            db_path, slug, tenant_id, template,
+            onboarding.TEMPLATES[template]["prompt_version"],
+            onboarding.build_brand(slug, template, facts), config,
+        )
+        store.add_membership(db_path, tenant_id, session["user_id"], "owner")
+        for doc_id, title, markdown in documents:
+            store.upsert_document(db_path, slug, doc_id, title, "form", markdown)
+        flash(
+            "Draft agent created. Preview its answers, then publish when "
+            "the quality checks pass.",
+            "ok",
+        )
+        return redirect(url_for("onboarding_preview", slug=slug))
+
+    @app.route("/onboarding/<slug>/facts", methods=["GET", "POST"])
+    @login_required
+    def onboarding_facts(slug):
+        platform_host_only()
+        row = owned_agent(slug)
+        if request.method == "POST":
+            submitted = {
+                key: request.form.get(key, "").strip()
+                for key, _l, _r, _h in onboarding.FACT_FIELDS[row["template"]]
+            }
+            missing = [
+                label
+                for key, label, required, _h in onboarding.FACT_FIELDS[row["template"]]
+                if required and not submitted.get(key)
+            ]
+            if missing:
+                flash(f"Missing required facts: {', '.join(missing)}.", "error")
+                return redirect(url_for("onboarding_facts", slug=slug))
+            try:
+                facts = validate_tenant_facts(
+                    onboarding.default_facts(row["template"], submitted)
+                )
+            except ValueError as error:
+                flash(str(error), "error")
+                return redirect(url_for("onboarding_facts", slug=slug))
+            config = {
+                **row["config"],
+                "facts": facts,
+                "anonymous_chat": bool(request.form.get("anonymous_chat")),
+            }
+            store.update_agent(
+                db_path, slug,
+                brand=onboarding.build_brand(slug, row["template"], facts),
+                config=config,
+            )
+            flash("Facts saved. Re-publish to apply them to the live agent.", "ok")
+            return redirect(url_for("onboarding_facts", slug=slug))
+        return render_template(
+            "onboarding_facts.html",
+            **onboarding_context(
+                row,
+                fact_fields=onboarding.FACT_FIELDS[row["template"]],
+                anonymous_chat=bool(row["config"].get("anonymous_chat")),
+            ),
+        )
+
+    @app.route("/onboarding/<slug>/documents", methods=["GET", "POST"])
+    @login_required
+    def onboarding_documents(slug):
+        platform_host_only()
+        row = owned_agent(slug)
+        if request.method == "POST":
+            doc_id = request.form.get("doc_id", "").strip().lower()
+            markdown = request.form.get("markdown", "")
+            upload = request.files.get("upload")
+            source = "form"
+            if upload and upload.filename:
+                if not upload.filename.lower().endswith((".md", ".txt")):
+                    flash("Uploads are markdown or text files only.", "error")
+                    return redirect(url_for("onboarding_documents", slug=slug))
+                raw = upload.read(64 * 1024 + 1)
+                if len(raw) > 64 * 1024:
+                    flash("That file is over the 64 KB document limit.", "error")
+                    return redirect(url_for("onboarding_documents", slug=slug))
+                markdown = raw.decode("utf-8", errors="replace")
+                doc_id = doc_id or re.sub(
+                    r"[^a-z0-9._-]", "-", upload.filename.lower()
+                )
+                if doc_id.endswith(".txt"):
+                    doc_id = doc_id[:-4] + ".md"
+                source = "upload"
+            if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,60}\.md", doc_id or ""):
+                flash("Document name must look like pricing.md.", "error")
+                return redirect(url_for("onboarding_documents", slug=slug))
+            if not markdown.strip():
+                flash("The document is empty.", "error")
+                return redirect(url_for("onboarding_documents", slug=slug))
+            try:
+                onboarding.screen_document(doc_id, markdown)
+            except ValueError as error:
+                flash(
+                    f"That document was refused and nothing was saved: {error}",
+                    "error",
+                )
+                return redirect(url_for("onboarding_documents", slug=slug))
+            store.upsert_document(
+                db_path, slug, doc_id,
+                rag.document_title(doc_id, markdown), source, markdown,
+            )
+            flash(f"Saved {doc_id}. Re-publish to apply it live.", "ok")
+            return redirect(url_for("onboarding_documents", slug=slug))
+        return render_template(
+            "onboarding_documents.html",
+            **onboarding_context(
+                row, documents=store.list_documents(db_path, slug)
+            ),
+        )
+
+    def _chat_turn(agent, user_id, role, text, chat_id):
+        """Shared chat path for host, path, preview and embed routes:
+        tenant-scoped rate limits, then the real turn. Returns
+        (payload, status)."""
+        if role == "anonymous":
+            identity_bucket = f"t:{agent}:anon-ip:{request.remote_addr or 'unknown'}"
+        else:
+            identity_bucket = f"t:{agent}:user:{user_id}"
+        allowed, retry_after = store.rate_limit_hit_multi(
+            db_path,
+            [
+                (identity_bucket, RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_SECONDS),
+                (f"t:{agent}:all", TENANT_RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_SECONDS),
+            ],
+        )
+        if not allowed:
+            _safe(
+                store.log_guardrail_event,
+                db_path, user_id, "L6", "blocked", "rate-limit",
+                {"bucket": "anonymous-ip" if role == "anonymous" else "user"},
+                agent_id=agent,
+            )
+            response = jsonify({"error": RATE_LIMITED})
+            response.headers["Retry-After"] = str(retry_after)
+            return response, 429
+        turn = run_turn(
+            db_path, agent, {"id": user_id, "role": role}, text, chat_id,
+            client_factory, active_embedder, reranker,
+        )
+        pending = turn.pop("pending_refund")
+        if pending:
+            turn["confirm"] = {
+                "display": pending["display"],
+                "order_id": pending["order_id"],
+                "token": signer.dumps(
+                    {**pending, "uid": user_id, "trace": turn["trace_id"]}
+                ),
+            }
+        return jsonify(turn), 200
+
+    def _message_or_error():
+        text = ((request.get_json(silent=True) or {}).get("message") or "").strip()
+        if not text:
+            return None, (jsonify({"error": "Type a message first."}), 400)
+        if len(text) > MAX_MESSAGE_CHARS:
+            return None, (
+                jsonify(
+                    {"error": f"Keep messages under {MAX_MESSAGE_CHARS} characters."}
+                ),
+                400,
+            )
+        return text, None
+
+    @app.get("/onboarding/<slug>/preview")
+    @login_required
+    def onboarding_preview(slug):
+        platform_host_only()
+        row = owned_agent(slug)
+        if store.list_documents(db_path, slug):
+            rag.ensure_ingested_documents(db_path, slug, active_embedder)
+        return render_template(
+            "chat.html",
+            brand=agent_brand(db_path, slug),
+            agent_key=slug,
+            history=[],
+            preview=True,
+            agent_row=row,
+            chat_endpoint=url_for("onboarding_preview_chat", slug=slug),
+        )
+
+    @app.post("/api/onboarding/<slug>/preview")
+    @login_required
+    def onboarding_preview_chat(slug):
+        platform_host_only()
+        owned_agent(slug)
+        if store.list_documents(db_path, slug):
+            rag.ensure_ingested_documents(db_path, slug, active_embedder)
+        text, error = _message_or_error()
+        if error:
+            return error
+        chat_id = session.setdefault(f"preview_chat_id:{slug}", uuid.uuid4().hex)
+        return _chat_turn(slug, session["user_id"], session["role"], text, chat_id)
+
+    @app.post("/onboarding/<slug>/publish")
+    @login_required
+    def onboarding_publish(slug):
+        platform_host_only()
+        owned_agent(slug)
+        if not store.list_documents(db_path, slug):
+            flash("Add at least one document before publishing.", "error")
+            return redirect(url_for("onboarding_documents", slug=slug))
+        try:
+            rag.ingest_documents(db_path, slug, active_embedder)
+        except ValueError as error:
+            flash(f"Publish refused: {error}", "error")
+            return redirect(url_for("onboarding_preview", slug=slug))
+        report = publish_eval_runner(db_path, slug, client_factory, active_embedder)
+        if report["blocked"]:
+            failed = [
+                f"{r['id']}: {'; '.join(r['failures'])}"
+                for r in report["results"] if not r["passed"]
+            ]
+            flash(
+                "Quality checks failed, so the agent stays a draft. "
+                + " | ".join(failed),
+                "error",
+            )
+            return redirect(url_for("onboarding_preview", slug=slug))
+        store.update_agent(
+            db_path, slug, status="published", bump_doc_version=True
+        )
+        flash(
+            f"Published. Quality checks passed "
+            f"{report['passed']}/{report['total']}. Your hosted page is "
+            f"/t/{slug} and the widget snippet is ready.",
+            "ok",
+        )
+        return redirect(url_for("onboarding_embed", slug=slug))
+
+    @app.post("/onboarding/<slug>/pause")
+    @login_required
+    def onboarding_pause(slug):
+        platform_host_only()
+        owned_agent(slug)
+        store.update_agent(db_path, slug, status="paused")
+        flash("Paused. Visitors see a plain unavailable page; data is kept.", "ok")
+        return redirect(url_for("onboarding_home"))
+
+    @app.post("/onboarding/<slug>/staff")
+    @login_required
+    def onboarding_add_staff(slug):
+        # Interim invites (no mail yet): the owner adds an existing
+        # username; that person signs in with their own password.
+        platform_host_only()
+        row = owned_agent(slug)
+        user = store.get_user(db_path, request.form.get("username", "").strip())
+        if user is None:
+            flash("No account with that username. They sign up first, then you add them.", "error")
+        else:
+            store.add_membership(db_path, row["tenant_id"], user["id"], "staff")
+            flash(f"{user['username']} can now work this agent's inbox.", "ok")
+        return redirect(url_for("onboarding_embed", slug=slug))
+
+    @app.route("/onboarding/<slug>/embed", methods=["GET", "POST"])
+    @login_required
+    def onboarding_embed(slug):
+        platform_host_only()
+        row = owned_agent(slug)
+        if request.method == "POST":
+            try:
+                origins = onboarding.validate_allowed_origins(
+                    request.form.get("allowed_origins", "")
+                )
+            except ValueError as error:
+                flash(str(error), "error")
+                return redirect(url_for("onboarding_embed", slug=slug))
+            store.update_agent(
+                db_path, slug, config={**row["config"], "allowed_origins": origins}
+            )
+            flash(
+                "Allowed websites saved. The widget only loads on those "
+                "exact sites." if origins else
+                "Widget disabled: no websites are allowed to embed it.",
+                "ok",
+            )
+            return redirect(url_for("onboarding_embed", slug=slug))
+        base = request.host_url.rstrip("/")
+        snippet = (
+            f'<script src="{base}/widget.js" data-agent="{slug}" async></script>'
+        )
+        return render_template(
+            "onboarding_embed.html",
+            **onboarding_context(
+                row,
+                snippet=snippet,
+                hosted_url=f"{base}/t/{slug}",
+                allowed_origins="\n".join(row["config"].get("allowed_origins") or []),
+            ),
+        )
+
+    # --- Path-routed tenant chat + embed widget (design sections 4/6) ---
+
+    def tenant_route_agent(slug):
+        """Resolve /t/<slug> and /embed/<slug>: the platform host serves
+        any slug; a tenant's own host serves only itself (host wins, a
+        mismatch is a 404, never a silent switch)."""
+        row = agent_row(db_path, slug)
+        if row is None:
+            abort(404)
+        host_agent = resolve_agent(request.host, db_path)
+        if host_agent not in ("sales", slug):
+            abort(404)
+        return row
+
+    def tenant_chat_page(row, embed=False):
+        slug = row["id"]
+        brand = agent_brand(db_path, slug)
+        if embed:
+            return render_template(
+                "embed.html",
+                brand=brand,
+                agent_key=slug,
+                analytics_path=f"{slug}/embed",
+                history=[],
+                chat_endpoint=url_for("embed_chat", slug=slug),
+                embed_token=embed_signer.dumps({"slug": slug}),
+                allowed_origins=row["config"].get("allowed_origins") or [],
+            )
+        user_id = session.get("user_id")
+        if not user_id and not anonymous_chat_allowed(db_path, slug):
+            return redirect(url_for("login"))
+        if user_id:
+            chat_id = session.setdefault(f"chat_id:{slug}", uuid.uuid4().hex)
+            turns = store.session_turns(db_path, chat_id, user_id, agent_id=slug)
+            history = [_turn_view(t) for t in turns]
+        else:
+            history = []
+        return render_template(
+            "chat.html",
+            brand=brand,
+            agent_key=slug,
+            history=history,
+            chat_endpoint=url_for("tenant_chat_api", slug=slug),
+        )
+
+    @app.get("/t/<slug>")
+    def tenant_chat(slug):
+        row = tenant_route_agent(slug)
+        if row["status"] != "published":
+            # Owners preview a draft/paused agent; everyone else gets
+            # the plain unavailable page (design sections 3.5/6).
+            if request.args.get("preview") is not None and session.get("user_id"):
+                owned_agent(slug)
+                if store.list_documents(db_path, slug):
+                    rag.ensure_ingested_documents(db_path, slug, active_embedder)
+                return render_template(
+                    "chat.html",
+                    brand=agent_brand(db_path, slug),
+                    agent_key=slug,
+                    history=[],
+                    preview=True,
+                    agent_row=row,
+                    chat_endpoint=url_for("onboarding_preview_chat", slug=slug),
+                )
+            return render_template(
+                "error.html", code=404,
+                message="This assistant is temporarily unavailable.",
+                brand=agent_brand(db_path, slug), agent_key=slug,
+            ), 404
+        return tenant_chat_page(row)
+
+    @app.post("/api/t/<slug>/chat")
+    def tenant_chat_api(slug):
+        row = tenant_route_agent(slug)
+        if row["status"] != "published":
+            abort(404)
+        if session.get("user_id"):
+            user_id, role = session["user_id"], session["role"]
+            chat_id = session.setdefault(f"chat_id:{slug}", uuid.uuid4().hex)
+        elif anonymous_chat_allowed(db_path, slug):
+            user_id = store.ensure_anonymous_user(db_path, slug)
+            role = "anonymous"
+            chat_id = session.setdefault(f"anon_chat_id:{slug}", uuid.uuid4().hex)
+        else:
+            return jsonify({"error": "not signed in"}), 401
+        text, error = _message_or_error()
+        if error:
+            return error
+        return _chat_turn(slug, user_id, role, text, chat_id)
+
+    @app.get("/widget.js")
+    def widget_js():
+        response = send_from_directory(
+            ROOT / "static", "widget.js", mimetype="application/javascript"
+        )
+        response.headers["Cache-Control"] = "public, max-age=3600"
+        return response
+
+    @app.get("/embed/<slug>")
+    def embed(slug):
+        row = tenant_route_agent(slug)
+        origins = row["config"].get("allowed_origins") or []
+        if row["status"] != "published" or not origins:
+            # Widget disabled (no allowed origins) or not live: the
+            # only frameable route family still refuses framing.
+            g.frame_ancestors = "'none'"
+            return render_template(
+                "error.html", code=404,
+                message="This assistant is temporarily unavailable.",
+                brand=agent_brand(db_path, slug), agent_key=slug,
+            ), 404
+        g.frame_ancestors = "'self' " + " ".join(origins)
+        return tenant_chat_page(row, embed=True)
+
+    @app.post("/api/embed/<slug>/chat")
+    @csrf.exempt
+    def embed_chat(slug):
+        # Anonymous-only widget chat. Cookies may be blocked in the
+        # cross-site iframe, so CSRF defence is the signed embed token
+        # (minted by the frame-ancestors-gated embed page) plus a
+        # custom header a cross-site form cannot set. Origin, when the
+        # browser sends one, must be an allowed origin or this host.
+        row = tenant_route_agent(slug)
+        origins = row["config"].get("allowed_origins") or []
+        if row["status"] != "published" or not origins:
+            abort(404)
+        if request.headers.get("X-Embed-Chat") != "1":
+            return jsonify({"error": "embed marker missing"}), 403
+        body = request.get_json(silent=True) or {}
+        try:
+            payload = embed_signer.loads(
+                body.get("embed_token", ""), max_age=CONFIRM_MAX_AGE_SECONDS * 4
+            )
+        except BadSignature:
+            return jsonify({"error": "embed token expired; reload the page"}), 403
+        if payload.get("slug") != slug:
+            return jsonify({"error": "embed token mismatch"}), 403
+        origin = request.headers.get("Origin")
+        if origin and origin not in origins and urlparse(origin).netloc != request.host:
+            return jsonify({"error": "origin not allowed"}), 403
+        text, error = _message_or_error()
+        if error:
+            return error
+        chat_id = str(body.get("chat_id") or "")
+        if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", chat_id):
+            chat_id = uuid.uuid4().hex
+        user_id = store.ensure_anonymous_user(db_path, slug)
+        return _chat_turn(slug, user_id, "anonymous", text, chat_id)
 
     return app
 

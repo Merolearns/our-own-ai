@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}{{ tenant.name }} website widget{% endblock %}
+{% block content %}
+<article class="marketing">
+  <nav class="marketing-nav" aria-label="Onboarding">
+    <a href="{{ url_for('onboarding_home') }}">Your agents</a>
+    <a href="{{ url_for('onboarding_facts', slug=agent_row.id) }}">Facts</a>
+    <a href="{{ url_for('onboarding_documents', slug=agent_row.id) }}">Documents</a>
+    <a href="{{ url_for('onboarding_preview', slug=agent_row.id) }}">Preview</a>
+  </nav>
+  <h1>{{ tenant.name }} on your website</h1>
+  <p>Status: <span class="tag">{{ agent_row.status }}</span>
+  {% if agent_row.status != "published" %}Publish from the preview page before the widget or hosted page will answer visitors.{% endif %}</p>
+
+  <section class="panel card">
+    <h2>Hosted page</h2>
+    <p><a href="{{ hosted_url }}">{{ hosted_url }}</a></p>
+  </section>
+
+  <section class="panel card">
+    <h2>Embed snippet</h2>
+    <p>Paste this before the closing body tag on your website. The widget only loads on the exact websites you allow below; with none allowed, it is disabled.</p>
+    <pre class="code">{{ snippet }}</pre>
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="allowed_origins">Allowed websites, one exact origin per line <span class="muted">like https://www.example.com</span></label>
+      <textarea id="allowed_origins" name="allowed_origins" rows="4">{{ allowed_origins }}</textarea>
+      <button class="primary">Save allowed websites</button>
+    </form>
+  </section>
+
+  <section class="panel card">
+    <h2>Staff inbox access</h2>
+    <p>There are no email invites yet. Your staff sign up first, then you add their username here and they can work this agent's tickets and leads.</p>
+    <form method="post" action="{{ url_for('onboarding_add_staff', slug=agent_row.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="staff-username">Username</label>
+      <input id="staff-username" name="username">
+      <button class="primary">Add staff member</button>
+    </form>
+  </section>
+</article>
+{% endblock %}

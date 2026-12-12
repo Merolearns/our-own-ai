@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{{ tenant.name }} facts{% endblock %}
+{% block content %}
+<article class="marketing">
+  <nav class="marketing-nav" aria-label="Onboarding">
+    <a href="{{ url_for('onboarding_home') }}">Your agents</a>
+    <a href="{{ url_for('onboarding_documents', slug=agent_row.id) }}">Documents</a>
+    <a href="{{ url_for('onboarding_preview', slug=agent_row.id) }}">Preview</a>
+    <a href="{{ url_for('onboarding_embed', slug=agent_row.id) }}">Website widget</a>
+  </nav>
+  <h1>{{ tenant.name }} facts</h1>
+  <p>These facts are injected into the agent's instructions. The guardrails themselves are platform property and cannot be edited — that is what keeps the agent honest. Re-publish after saving to apply changes live.</p>
+  <form method="post" class="panel card">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% for field, label, required, hint in fact_fields %}
+    <label for="fact-{{ field }}">{{ label }}{% if required %} (required){% endif %}{% if hint %} <span class="muted">{{ hint }}</span>{% endif %}</label>
+    <input id="fact-{{ field }}" name="{{ field }}" value="{{ facts.get(field, '') }}">
+    {% endfor %}
+    <label>
+      <input type="checkbox" name="anonymous_chat" value="1" {% if anonymous_chat %}checked{% endif %}>
+      Let visitors chat without an account
+    </label>
+    <button class="primary">Save facts</button>
+  </form>
+</article>
+{% endblock %}

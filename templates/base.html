@@ -62,7 +62,10 @@
       }
       function loadAnalytics() {
         window.goatcounter = {
-          path: function (p) { return "/{{ agent_key }}" + p; }
+          path: function (p) {
+            {% if analytics_path %}return "/{{ analytics_path }}";
+            {% else %}return "/{{ agent_key }}" + p;{% endif %}
+          }
         };
         var s = document.createElement("script");
         s.async = true;

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Create your agent{% endblock %}
+{% block meta %}<meta name="description" content="Create a hosted support or lead agent for your business. Onboarding is owner-assisted while self-serve signup is finished.">{% endblock %}
+{% block content %}
+<article class="marketing">
+  <nav class="marketing-nav" aria-label="Product">
+    <a href="{{ url_for('welcome') }}">Overview</a>
+    <a href="{{ url_for('pricing') }}">Pricing</a>
+  </nav>
+  <header class="hero">
+    <p class="eyebrow">Our Own AI by Merolearns Studio</p>
+    <h1>Create your agent</h1>
+    <p class="lede">Support agent $79/month, lead agent $149/month. Final scope and price are confirmed on the intro call before any payment, and no card is taken here.</p>
+    <p class="fineprint">Onboarding is owner-assisted right now: we set up your facts and guardrails with you through the <a href="{{ intro_call_url }}">15-minute intro call</a>. There is no email verification or password reset yet, because the platform does not send mail — keep your password somewhere safe, and we can reset it with you on a call if you lose it.</p>
+  </header>
+  <section class="panel card">
+    {% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="username">Username</label>
+      <input id="username" name="username" autocomplete="username" required autofocus>
+      <label for="email">Email (optional, not verified)</label>
+      <input id="email" name="email" type="email" autocomplete="email">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" required autocomplete="new-password">
+      <button class="primary">Create account</button>
+    </form>
+    <p class="muted">Already have an account? <a href="{{ url_for('login') }}">Log in</a></p>
+  </section>
+</article>
+{% endblock %}

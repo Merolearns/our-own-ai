@@ -363,6 +363,10 @@ def capture_lead(args, ctx):
         "score_band": band,
         "missing_fields": missing,
         "demo_match": demo,
+        "business_name": ((ctx.get("config") or {}).get("facts") or {}).get(
+            "business_name"
+        )
+        or "Merolearns Studio",
         "booking_url": ((ctx.get("config") or {}).get("facts") or {}).get(
             "booking_url"
         )

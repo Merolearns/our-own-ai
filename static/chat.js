@@ -8,6 +8,23 @@ const form = document.getElementById("composer");
 const input = document.getElementById("message");
 const send = document.getElementById("send");
 const starters = document.getElementById("starters");
+const chatSection = document.querySelector(".chat");
+const endpoint = chatSection?.dataset.endpoint || "/api/chat";
+const embedToken = chatSection?.dataset.embedToken || null;
+let embedChatId = null;
+if (embedToken) {
+  try {
+    embedChatId = sessionStorage.getItem("embed_chat_id");
+    if (!embedChatId) {
+      embedChatId =
+        (crypto.randomUUID && crypto.randomUUID()) ||
+        Math.random().toString(36).slice(2) + Date.now().toString(36);
+      sessionStorage.setItem("embed_chat_id", embedChatId);
+    }
+  } catch {
+    embedChatId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+}
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -17,9 +34,14 @@ function el(tag, className, text) {
 }
 
 async function post(url, body) {
+  const headers = { "Content-Type": "application/json", "X-CSRFToken": csrf };
+  if (embedToken && url === endpoint) {
+    headers["X-Embed-Chat"] = "1";
+    body = { ...body, embed_token: embedToken, chat_id: embedChatId };
+  }
   const response = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+    headers,
     body: JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));
@@ -122,7 +144,7 @@ async function submit(text) {
   log.append(waiting);
   scrollDown();
   try {
-    const result = await post("/api/chat", { message: text });
+    const result = await post(endpoint, { message: text });
     waiting.remove();
     if (result.ok) addNova(result.data);
     else

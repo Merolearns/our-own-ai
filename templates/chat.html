@@ -1,17 +1,27 @@
 {% extends "base.html" %}
 {% block title %}Chat{% endblock %}
 {% block content %}
-<section class="chat" data-agent="{{ brand.name }}">
+<section class="chat" data-agent="{{ brand.name }}"{% if chat_endpoint %} data-endpoint="{{ chat_endpoint }}"{% endif %}{% if embed_token %} data-embed-token="{{ embed_token }}"{% endif %}>
+  {% if preview %}<p class="demo-banner" role="status">Preview — only you can see this draft. Ask the questions your customers will ask and check the sources.</p>
+  {% if agent_row %}<form method="post" action="{{ url_for('onboarding_publish', slug=agent_row.id) }}" class="actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="primary">Publish (runs quality checks first)</button>
+    <a href="{{ url_for('onboarding_home') }}">Back to your agents</a>
+  </form>{% endif %}{% endif %}
   <header class="chat-head">
     <h1>{{ brand.chat_heading }}</h1>
-    <form method="post" action="{{ url_for('new_chat') }}">
+    {% if not chat_endpoint %}<form method="post" action="{{ url_for('new_chat') }}">{% endif %}
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button class="quiet">New chat</button>
-    </form>
+    {% if not chat_endpoint %}</form>{% endif %}
   </header>
   <div id="log" class="log" aria-live="polite"></div>
   <div id="starters" class="starters" hidden>
-    {% if brand.id == "scoopy" %}
+    {% if brand.starters %}
+    {% for starter in brand.starters %}
+    <button class="quiet" data-prompt="{{ starter.prompt }}">{{ starter.label }}</button>
+    {% endfor %}
+    {% elif brand.id == "scoopy" %}
     <button class="quiet" data-prompt="What do Scoopy Doog plans cost per month?">What do plans cost?</button>
     <button class="quiet" data-prompt="What happens when the technician visits my yard?">What happens on a visit?</button>
     <button class="quiet" data-prompt="Please call me back about a quote for my yard.">Ask for a call back</button>

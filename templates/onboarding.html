@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Your agents{% endblock %}
+{% block content %}
+<article class="marketing">
+  <nav class="marketing-nav" aria-label="Product">
+    <a href="{{ url_for('welcome') }}">Overview</a>
+    <a href="{{ url_for('pricing') }}">Pricing</a>
+  </nav>
+  <header class="hero">
+    <h1>Your agents</h1>
+    <p class="lede">Onboarding is owner-assisted: your facts and guardrails are set up with you, and nothing goes live until the quality checks pass. Questions? <a href="{{ intro_call_url }}">Book the 15-minute intro call</a>.</p>
+  </header>
+
+  {% if businesses %}
+  <section aria-labelledby="yours-heading">
+    <h2 id="yours-heading">Your businesses</h2>
+    {% for business in businesses %}
+    <section class="panel card">
+      <h3>{{ business.tenant.name }} <span class="tag">{{ business.agent.status }}</span></h3>
+      <p>{{ templates[business.agent.template].label }} · {{ templates[business.agent.template].price }}, confirmed on the intro call · hosted page <code>/t/{{ business.agent.id }}</code></p>
+      <p><strong>Next step:</strong> {{ business.next_step }}</p>
+      <p class="actions">
+        <a href="{{ url_for('onboarding_facts', slug=business.agent.id) }}">Facts</a>
+        <a href="{{ url_for('onboarding_documents', slug=business.agent.id) }}">Documents</a>
+        <a href="{{ url_for('onboarding_preview', slug=business.agent.id) }}">Preview</a>
+        <a href="{{ url_for('onboarding_embed', slug=business.agent.id) }}">Website widget</a>
+      </p>
+      {% if business.agent.status == "published" %}
+      <form method="post" action="{{ url_for('onboarding_pause', slug=business.agent.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="quiet">Pause agent</button>
+      </form>
+      {% endif %}
+    </section>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  <section aria-labelledby="new-heading" class="panel card">
+    <h2 id="new-heading">Set up a business</h2>
+    <p>Your facts first: the agent answers only from what you put here, with sources shown. You preview every answer before anything goes live.</p>
+    <form method="post" action="{{ url_for('onboarding_create_business') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <fieldset>
+        <legend>Which agent?</legend>
+        {% for key, template in templates.items() %}
+        <label>
+          <input type="radio" name="template" value="{{ key }}" {% if key == "support" %}checked{% endif %}>
+          <strong>{{ template.label }}</strong> — {{ template.price }}. {{ template.blurb }}
+        </label>
+        {% endfor %}
+      </fieldset>
+      <p class="fineprint">The form below covers both agents; fill the fields that fit yours. Final scope and price are confirmed on the intro call before any payment.</p>
+      {% for key in ["support", "lead"] %}
+        {% for field, label, required, hint in fact_fields[key] %}
+          {% if key == "support" or field in ["booking_url", "call_length", "call_medium", "call_availability", "price_range", "care_plan_floor", "care_plan_standard", "demo_count", "demo_library_url", "demo_regions", "demo_types"] %}
+      <label for="fact-{{ field }}">{{ label }}{% if required %} (required){% endif %}{% if hint %} <span class="muted">{{ hint }}</span>{% endif %}</label>
+      <input id="fact-{{ field }}" name="{{ field }}">
+          {% endif %}
+        {% endfor %}
+      {% endfor %}
+      <label for="slug">Web address slug <span class="muted">lowercase letters, numbers, hyphens; blank uses your business name</span></label>
+      <input id="slug" name="slug">
+      {% for doc_id, title, label in document_fields %}
+      <label for="doc-{{ doc_id }}">{{ label }}</label>
+      <textarea id="doc-{{ doc_id }}" name="doc:{{ doc_id }}" rows="5"></textarea>
+      {% endfor %}
+      <button class="primary">Create draft agent</button>
+    </form>
+  </section>
+</article>
+{% endblock %}

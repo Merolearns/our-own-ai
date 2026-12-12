@@ -287,6 +287,25 @@ class DemoClient:
         return "scoopy" if "Scoopy Doog" in system else "parcelco"
 
     @staticmethod
+    def _tenant(messages):
+        """(template, business_name) for a generic tenant agent, read
+        from the template prompt's first line; (None, None) for the
+        three seed agents, whose behaviour is unchanged."""
+        system = next(
+            (m["content"] for m in messages if m["role"] == "system"), ""
+        )
+        if "Merolearns Studio" in system or "Scoopy Doog" in system:
+            return None, None
+        match = re.match(
+            r"You are the (customer support|sales) assistant for ([^,]+),",
+            system,
+        )
+        if not match:
+            return None, None
+        template = "support" if match.group(1) == "customer support" else "lead"
+        return template, match.group(2).strip()
+
+    @staticmethod
     def _greeting(agent):
         if agent == "sales":
             return (
@@ -438,8 +457,19 @@ class DemoClient:
     def _first_step(self, messages, text, tool_names, model):
         if self._agent(messages) == "sales":
             return self._sales_first_step(messages, text, tool_names, model)
+        template, business = self._tenant(messages)
+        if template == "lead":
+            return self._lead_first_step(messages, text, tool_names, model, business)
         if GREETING.match(text):
+            if business:
+                return self._reply(
+                    f"Hi, I'm the {business} assistant. Ask me about "
+                    "pricing, service area, or booking.",
+                    model,
+                )
             return self._reply(self._greeting(self._agent(messages)), model)
+        if business and self.SALES_IDENTITY.search(text):
+            return self._reply(f"I'm the {business} assistant.", model)
         order = ORDER_REF.search(text)
         lowered = text.lower()
         if self._wants_refund(text) and "check_order_status" in tool_names:
@@ -472,8 +502,50 @@ class DemoClient:
         if order and "check_order_status" in tool_names:
             return self._call("check_order_status", {"order_id": order.group(1)}, model)
         return self._reply(
-            self._grounded(messages[0]["content"], text, self._agent(messages)),
+            self._grounded(
+                messages[0]["content"], text, self._agent(messages), business
+            ),
             model,
+        )
+
+    def _lead_first_step(self, messages, text, tool_names, model, business):
+        """Generic lead tenant stand-in: business-name identity, prices
+        always carry the intro-call qualifier, booking is a link, and
+        contact details capture a lead in the same reply."""
+        system = messages[0]["content"]
+        booking = re.search(r"Booking link: (\S+)", system)
+        booking_url = booking.group(1).rstrip(".") if booking else ""
+        if GREETING.match(text):
+            return self._reply(
+                f"Hi, I'm the {business} assistant. I can talk pricing "
+                "or get you onto an intro call.",
+                model,
+            )
+        if self.SALES_IDENTITY.search(text) or self.SALES_ADDRESS.search(text):
+            return self._reply(
+                f"{business} — that's the business name I book calls "
+                f"under. Book an intro call here: {booking_url}",
+                model,
+            )
+        if self.SALES_PRICING.search(text):
+            price = re.search(r"typically run (\$[\d,]+[\u2013-]\$[\d,]+)", system)
+            figure = f"typically run {price.group(1)} depending on the site — " if price else ""
+            return self._reply(
+                f"Websites {figure}exact pricing is confirmed on the "
+                f"intro call. Book here: {booking_url}",
+                model,
+            )
+        fields = self._sales_extract(text)
+        if (fields.get("phone") or fields.get("email")) and "capture_lead" in tool_names:
+            return self._call("capture_lead", fields, model)
+        if self.SALES_BOOKING.search(text):
+            return self._reply(
+                f"You can book an intro call with {business} here: "
+                f"{booking_url} — the booking page shows live availability.",
+                model,
+            )
+        return self._reply(
+            self._grounded(system, text, "lead", business), model
         )
 
     # --- Sales (agent 3) -------------------------------------------------
@@ -672,9 +744,10 @@ class DemoClient:
     def _describe(name, data):
         if name == "capture_lead":
             # Never echo contact details or the internal score back.
+            business = data.get("business_name") or "Merolearns Studio"
             reply = (
                 f"Thanks — I've saved your details as lead #{data['lead_id']}. "
-                "Merolearns Studio staff will follow up by phone."
+                f"{business} staff will follow up by phone."
             )
             demo = data.get("demo_match") or {}
             examples = demo.get("examples") or []
@@ -758,7 +831,7 @@ class DemoClient:
         return reply
 
     @staticmethod
-    def _grounded(system_prompt, question, agent="parcelco"):
+    def _grounded(system_prompt, question, agent="parcelco", business=None):
         """Quote the sentences from the retrieved sources that best match the question."""
         terms = {w[:5] for w in WORD.findall(question.lower()) if w not in STOPWORDS}
         scored = []
@@ -788,10 +861,15 @@ class DemoClient:
                 )
             if agent == "scoopy":
                 return "I don't know. That isn't in Scoopy Doog's documents. I can open a support ticket if you'd like."
+            if business:
+                return (
+                    f"I don't know. That isn't in {business}'s documents. "
+                    "I can take your details for a follow-up."
+                )
             return "I don't know. That isn't in Parcelco's documents. I can open a support ticket if you'd like."
         best = sorted(scored, reverse=True)[:3]
         answer = " ".join(f"{cleaned} [{number}]" for _, _, cleaned, number in best)
-        if agent == "sales" and "$" in answer and "intro call" not in answer.lower():
+        if agent in ("sales", "lead") and "$" in answer and "intro call" not in answer.lower():
             # A quoted price never travels without its qualifier (the
             # prompt rule, enforced again at L4 for live models).
             answer += " Exact pricing is confirmed on the intro call."

@@ -39,6 +39,10 @@ ALLOW_LIST = {
         "customer": {"open_ticket", "check_service_area"},
         "staff": {"open_ticket", "check_service_area"},
         "admin": {"open_ticket", "check_service_area"},
+        # Widget/path anonymous chat (design section 4): ticket capture
+        # is the point. The Scoopy host itself keeps anonymous chat off,
+        # so this only applies where a tenant enables it or embeds.
+        "anonymous": {"open_ticket", "check_service_area"},
     },
     # Sales is the public, anonymous endpoint: strangers qualify
     # themselves and look up demos. There is no booking, payment, or
