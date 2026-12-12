@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Ticket #{{ ticket.id }}{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('tickets') }}">&larr; All tickets</a></p>
+<article class="slip approval">
+  <h1>Ticket #{{ ticket.id }} — {{ ticket.subject }}</h1>
+  <p class="muted">
+    Status: {{ ticket.status.replace("_", " ") }}. Priority: {{ ticket.priority }}.
+    Agent: {{ ticket.agent_id or "not recorded" }}.
+    {% if ticket.order_id %}Order #{{ ticket.order_id }}.{% endif %}
+    {% if ticket.requester_username %}Filed by {{ ticket.requester_username }}.{% endif %}
+    Filed {{ ticket.created_at[:16].replace("T", " ") }} UTC{% if ticket.updated_at and ticket.updated_at != ticket.created_at %}, last moved {{ ticket.updated_at[:16].replace("T", " ") }} UTC{% endif %}.
+  </p>
+  <p class="prose">{{ ticket.description }}</p>
+  <div class="actions">
+    {% for status in statuses %}
+    <form method="post" action="{{ url_for('set_ticket_status', ticket_id=ticket.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="status" value="{{ status }}">
+      <button class="{{ 'primary' if status == 'in_progress' else 'quiet' }}" {% if status == ticket.status %}disabled{% endif %}>Mark {{ status.replace("_", " ") }}</button>
+    </form>
+    {% endfor %}
+  </div>
+</article>
+{% endblock %}

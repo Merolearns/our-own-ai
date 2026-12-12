@@ -133,7 +133,9 @@ summary { cursor: pointer; color: var(--kraft); }
 .checks { list-style: none; padding: 0; margin: .75rem 0; font-size: .9rem; }
 .checks .fail strong { color: #7c1320; }
 .checks .pass strong { color: #124f3d; }
-.actions { display: flex; gap: .6rem; margin-top: .85rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .85rem; }
+.filter-row { display: flex; flex-wrap: wrap; gap: .4rem 1.1rem; margin: 0 0 1.25rem; }
+.filter-row a[aria-current="page"] { color: var(--kraft); font-weight: 700; text-decoration: none; border-bottom: 2px solid var(--kraft); }
 
 @media (max-width: 760px) {
   .shell { grid-template-columns: 1fr; }

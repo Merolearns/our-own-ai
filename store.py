@@ -184,7 +184,8 @@ CREATE TABLE IF NOT EXISTS tickets (
     description TEXT NOT NULL,
     priority TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'open',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    updated_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS bookings (
@@ -508,6 +509,8 @@ def init_db(db_path) -> None:
             "ON users(email) WHERE email IS NOT NULL"
         )
         _ensure_column(conn, "tickets", "agent_id", "TEXT")
+        # Staff ticket inbox: when a ticket last moved status.
+        _ensure_column(conn, "tickets", "updated_at", "TEXT")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_tickets_agent ON tickets(agent_id)"
         )
@@ -1212,6 +1215,12 @@ def record_refund(
         return "ok" if cur.rowcount else "cap"
 
 
+# The only pre-existing ticket status was the schema default 'open';
+# the staff inbox workflow builds on it (reopening is a move back to
+# 'open', mirroring how lead statuses can be re-set).
+TICKET_STATUSES = ("open", "in_progress", "resolved", "closed")
+
+
 def create_ticket(
     db_path, user_id, order_id, subject, description, priority, agent_id=None
 ) -> int:
@@ -1219,13 +1228,14 @@ def create_ticket(
     # tickets are Parcelco's, the rest are callback requests.
     if agent_id is None:
         agent_id = "parcelco" if order_id is not None else "scoopy"
+    now = _utc_now()
     with _connect(db_path) as conn:
         cur = conn.execute(
             "INSERT INTO tickets (user_id, order_id, subject, description, priority,"
-            " created_at, agent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            " created_at, updated_at, agent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 user_id, order_id, _redact_text(subject),
-                _redact_text(description), priority, _utc_now(), agent_id,
+                _redact_text(description), priority, now, now, agent_id,
             ),
         )
         return cur.lastrowid
@@ -1244,14 +1254,79 @@ def list_tickets(db_path, user_id, agent_id=None):
 
 def list_tickets_for_agents(db_path, agent_ids, limit=100):
     """Staff inbox view: tickets for a set of agents (one tenant)."""
-    fragment, params = _agent_filter(agent_ids)
+    return list_staff_tickets(db_path, limit=limit, agent_ids=agent_ids)
+
+
+def list_staff_tickets(db_path, status=None, limit=100, agent_ids=None):
+    """Staff inbox: newest first. agent_ids=None is platform staff
+    (every tenant); a set scopes to that tenant's agents, and an
+    empty set matches nothing. Unknown status filters match nothing
+    rather than silently widening to every ticket."""
+    if status is not None and status not in TICKET_STATUSES:
+        return []
+    query = (
+        "SELECT tickets.*, users.username AS requester_username"
+        " FROM tickets LEFT JOIN users ON users.id = tickets.user_id"
+    )
+    clauses, params = [], []
+    if status:
+        clauses.append("tickets.status = ?")
+        params.append(status)
+    if agent_ids is not None:
+        fragment, fragment_params = _agent_filter(agent_ids)
+        clauses.append(fragment.replace("agent_id", "tickets.agent_id"))
+        params += fragment_params
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
+    query += " ORDER BY tickets.id DESC LIMIT ?"
+    params.append(limit)
     with _connect(db_path) as conn:
-        return _rows(
-            conn.execute(
-                f"SELECT * FROM tickets WHERE {fragment} ORDER BY id DESC LIMIT ?",
-                (*params, limit),
-            )
-        )
+        return _rows(conn.execute(query, params))
+
+
+def count_staff_tickets(db_path, agent_ids=None):
+    """{status: count} for the inbox filter, same scoping as
+    list_staff_tickets; every status is present, zero-filled."""
+    counts = {status: 0 for status in TICKET_STATUSES}
+    query = "SELECT status, COUNT(*) FROM tickets"
+    params = []
+    if agent_ids is not None:
+        fragment, params = _agent_filter(agent_ids)
+        query += f" WHERE {fragment}"
+    query += " GROUP BY status"
+    with _connect(db_path) as conn:
+        for status, count in conn.execute(query, params):
+            if status in counts:
+                counts[status] = count
+    return counts
+
+
+def get_ticket(db_path, ticket_id):
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT tickets.*, users.username AS requester_username"
+            " FROM tickets LEFT JOIN users ON users.id = tickets.user_id"
+            " WHERE tickets.id = ?",
+            (ticket_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def update_ticket_status(db_path, ticket_id, status, agent_ids=None) -> bool:
+    """Move a ticket along open -> in_progress -> resolved/closed
+    (or back to open to reopen). Unknown statuses and missing
+    tickets change nothing and return False. With agent_ids, a
+    ticket outside the caller's tenant scope is untouchable."""
+    if status not in TICKET_STATUSES:
+        return False
+    query = "UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?"
+    params = [status, _utc_now(), ticket_id]
+    if agent_ids is not None:
+        fragment, fragment_params = _agent_filter(agent_ids)
+        query += f" AND {fragment}"
+        params += fragment_params
+    with _connect(db_path) as conn:
+        return conn.execute(query, params).rowcount == 1
 
 
 def create_booking(db_path, user_id, agent_id, kind, details) -> int:

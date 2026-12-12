@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Tickets{% endblock %}
+{% block content %}
+<h1>Support tickets</h1>
+<p class="lede">Callback, quote, and support requests your agents filed, newest first. Open one to work it and move it along.</p>
+<nav class="filter-row" aria-label="Filter tickets by status">
+  <a href="{{ url_for('tickets') }}" {% if not active_status %}aria-current="page"{% endif %}>All ({{ counts.values() | sum }})</a>
+  {% for status in statuses %}
+  <a href="{{ url_for('tickets', status=status) }}" {% if active_status == status %}aria-current="page"{% endif %}>{{ status.replace("_", " ") | capitalize }} ({{ counts[status] }})</a>
+  {% endfor %}
+</nav>
+{% if tickets %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Ticket</th><th>Subject</th><th>Agent</th><th>Priority</th><th>Status</th><th>Filed</th></tr></thead>
+  <tbody>
+  {% for ticket in tickets %}
+    <tr>
+      <td class="nowrap"><a href="{{ url_for('ticket_detail', ticket_id=ticket.id) }}">#{{ ticket.id }}</a></td>
+      <td class="wide"><a href="{{ url_for('ticket_detail', ticket_id=ticket.id) }}">{{ ticket.subject }}</a>{% if ticket.requester_username %}<br><span class="muted">from {{ ticket.requester_username }}</span>{% endif %}</td>
+      <td>{{ ticket.agent_id or "—" }}</td>
+      <td>{{ ticket.priority }}</td>
+      <td><span class="tag {{ 'ok' if ticket.status == 'resolved' else 'warn' if ticket.status == 'in_progress' else '' }}">{{ ticket.status.replace("_", " ") }}</span></td>
+      <td class="nowrap">{{ ticket.created_at[:16].replace("T", " ") }} UTC</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% elif active_status %}
+<p class="empty">No {{ active_status.replace("_", " ") }} tickets. <a href="{{ url_for('tickets') }}">See all tickets</a>.</p>
+{% else %}
+<p class="empty">No tickets yet. Callback and support requests from your agents land here.</p>
+{% endif %}
+{% endblock %}

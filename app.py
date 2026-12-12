@@ -1619,6 +1619,59 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             flash("That status change didn't apply.", "error")
         return redirect(url_for("leads"))
 
+    @app.get("/staff/tickets")
+    @staff_required
+    def tickets():
+        include_all, agent_ids = staff_scope(db_path)
+        scope = None if include_all else agent_ids
+        status = request.args.get("status") or None
+        if status is not None and status not in store.TICKET_STATUSES:
+            abort(404)
+        return render_template(
+            "tickets.html",
+            tickets=store.list_staff_tickets(
+                db_path, status=status, agent_ids=scope
+            ),
+            counts=store.count_staff_tickets(db_path, agent_ids=scope),
+            statuses=store.TICKET_STATUSES,
+            active_status=status,
+        )
+
+    def scoped_ticket(ticket_id):
+        """Ticket in the caller's staff scope, else 404 — another
+        tenant's ticket isn't theirs to see or move."""
+        include_all, agent_ids = staff_scope(db_path)
+        ticket = store.get_ticket(db_path, ticket_id)
+        if ticket is None or (
+            not include_all and ticket["agent_id"] not in (agent_ids or set())
+        ):
+            abort(404)
+        return ticket, include_all, agent_ids
+
+    @app.get("/staff/tickets/<int:ticket_id>")
+    @staff_required
+    def ticket_detail(ticket_id):
+        ticket, _include_all, _agent_ids = scoped_ticket(ticket_id)
+        return render_template(
+            "ticket.html", ticket=ticket, statuses=store.TICKET_STATUSES
+        )
+
+    @app.post("/staff/tickets/<int:ticket_id>/status")
+    @staff_required
+    def set_ticket_status(ticket_id):
+        _ticket, include_all, agent_ids = scoped_ticket(ticket_id)
+        status = request.form.get("status", "")
+        if store.update_ticket_status(
+            db_path, ticket_id, status,
+            agent_ids=None if include_all else agent_ids,
+        ):
+            flash(
+                f"Ticket #{ticket_id} is now {status.replace('_', ' ')}.", "ok"
+            )
+        else:
+            flash("That status change didn't apply.", "error")
+        return redirect(url_for("ticket_detail", ticket_id=ticket_id))
+
     # --- Signup + onboarding (design section 3, step 6) -----------------
     # Platform-host routes: like the marketing pages they live on the
     # sales host until a product domain exists. Signup is owner-assisted
