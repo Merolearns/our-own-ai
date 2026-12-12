@@ -56,7 +56,12 @@ HOST_AGENTS = {
     "scoopy.40.160.149.104.nip.io": "scoopy",
     "sales.40.160.149.104.nip.io": "sales",
 }
-AGENT_PROMPTS = {"parcelco": "parcelco.v1", "scoopy": "scoopy.v2", "sales": "sales.v2"}
+AGENT_PROMPTS = {"parcelco": "parcelco.v1", "scoopy": "support.v1", "sales": "lead.v1"}
+# Pre-template prompt versions, for the step-3 seed migration: a seed
+# row still carrying one of these moves to the template prompt; any
+# other version is an owner choice and is never overwritten.
+LEGACY_PROMPTS = {"scoopy": "scoopy.v2", "sales": "sales.v2"}
+AGENT_TEMPLATES = {"parcelco": "showcase", "scoopy": "support", "sales": "lead"}
 # What the pages call each agent. The chat starters live in chat.html and
 # are picked by brand id, so a Scoopy customer never sees Parcelco copy.
 AGENT_BRANDS = {
@@ -143,9 +148,10 @@ AGENT_STARTERS = {
     ],
 }
 # Tenants 1-3 (design section 2.1): the three existing agents become
-# tenant/agent rows unchanged. Prompt versions stay the current files
-# (scoopy.v2 / sales.v2); template prompts (support.v1 / lead.v1) are
-# build step 3. Config seeds from the same files the engine reads today.
+# tenant/agent rows unchanged. Scoopy/Sales run the template prompts
+# (support.v1 / lead.v1) rendered with their seed facts, byte-identical
+# to scoopy.v2 / sales.v2. Config seeds from the same files the engine
+# reads today, plus facts/anonymous_chat template settings.
 SEED_TENANTS = (
     # tenant slug, tenant name, agent slug, template, config file
     ("parcelco", "Parcelco", "parcelco", "showcase", "active.json"),
@@ -156,6 +162,108 @@ SEED_TENANTS = (
 # HOST_AGENTS never listed it because Parcelco is the default.
 SEED_DOMAINS = {**HOST_AGENTS, "agents.40.160.149.104.nip.io": "parcelco"}
 
+# Tenant facts injected into the template prompts (design section 1.5).
+# These are the seed tenants' values: rendered with them, support.v1 /
+# lead.v1 are byte-identical to scoopy.v2 / sales.v2 (test-pinned).
+# A tenant may edit greeting/tone and its own facts; the system prompt
+# itself, and every guardrail/identity rule in it, is platform property
+# and is never tenant-editable.
+SEED_FACTS = {
+    "scoopy": {
+        "business_name": "Scoopy Doog",
+        "business_name_upper": "SCOOPY DOOG",
+        "business_description": (
+            "a professional dog waste removal service (pooper scooper) "
+            "for home yards"
+        ),
+        "service_summary": "Professional dog waste removal for home yards",
+        "service_noun": "dog waste removal service",
+        "service_area": "Orange County, California",
+        "service_area_short": "Orange County, CA",
+        "service_area_name": "Orange County",
+        "price_start": "$60",
+        "price_typical_low": "$100",
+        "price_typical_high": "$135",
+        "forbidden_label": "residential sanitation service",
+        "forbidden_link": "dooscooping.com",
+        "allowed_link_domain": "scoopydoog.com",
+        "hours": "Monday–Saturday, 7am–6pm",
+        "phone": "(714) 933-8654 or (714) 933-5771",
+        "email": "service@scoopydoog.com",
+        "website": "https://www.scoopydoog.com/",
+        "quote_url": "https://www.scoopydoog.com/",
+        "instagram": "@scoopydoog",
+        "greeting_line": "",
+        "tone": "warm, brief and practical",
+    },
+    "sales": {
+        "business_name": "Merolearns Studio",
+        "business_description": "builds websites for local and small businesses",
+        "call_length": "15",
+        "call_medium": "Cal Video",
+        "call_availability": (
+            "Monday–Friday, 9am–5pm America/Los_Angeles, slots 9:00am–4:45pm"
+        ),
+        "booking_url": INTRO_CALL_URL,
+        "demo_count": "327",
+        "demo_library_url": "https://merolearns.github.io/demo-sites/",
+        "demo_regions": (
+            "Miami / South Florida about 58, Orange County CA about 51, "
+            "San Diego County about 41, Los Angeles area about 33, "
+            "Inland Empire about 44, Tampa Bay / Central Florida about 100"
+        ),
+        "demo_types": (
+            "hair salons, barbershops, nails and beauty are the largest "
+            "group (about 130); cleaning and housekeeping about 35; "
+            "handyman and home repair about 30; bakery, cafe and desserts "
+            "about 25; plumbing about 20; plus HVAC, electrical, roofing, "
+            "pest control, landscaping and more"
+        ),
+        "price_range": "$1,000–$3,000",
+        "care_plan_floor": "$49",
+        "care_plan_standard": "$79",
+        "identity_name_guard": True,
+        "price_qualifier": "intro call",
+        "greeting_line": "",
+        "tone": "warm, brief and practical",
+    },
+}
+# Facts a tenant may set. Anything else (above all a system prompt) is
+# refused: template prompts are platform property.
+TENANT_FACT_KEYS = frozenset(
+    key for facts in SEED_FACTS.values() for key in facts
+) | {"forbidden_terms"}
+FACT_MAX_CHARS = 600
+
+
+def validate_tenant_facts(facts):
+    """Allowlist + shape check for tenant facts before they are stored
+    or rendered into a template prompt. Returns the cleaned dict.
+    Values are single-line (a fact can never smuggle a new prompt
+    section) and length-capped; unknown keys raise ValueError."""
+    if not isinstance(facts, dict):
+        raise ValueError("facts must be an object")
+    cleaned = {}
+    for key, value in facts.items():
+        if key not in TENANT_FACT_KEYS:
+            raise ValueError(f"unknown tenant fact: {key}")
+        if key == "identity_name_guard":
+            cleaned[key] = bool(value)
+        elif key == "forbidden_terms":
+            if not isinstance(value, list) or not all(
+                isinstance(term, str) and term.strip() for term in value
+            ):
+                raise ValueError("forbidden_terms must be a list of phrases")
+            cleaned[key] = [term.strip()[:80] for term in value]
+        else:
+            text = str(value).replace("{{", "").replace("}}", "")
+            trailing = " " if text != text.rstrip() and text.strip() else ""
+            text = " ".join(text.split()) + trailing
+            if len(text) > FACT_MAX_CHARS:
+                raise ValueError(f"tenant fact too long: {key}")
+            cleaned[key] = text
+    return cleaned
+
 
 def seed_tenants(db_path):
     """Idempotent startup seed of tenants 1-3 from the hardcoded dicts
@@ -164,6 +272,12 @@ def seed_tenants(db_path):
     for tenant_slug, tenant_name, slug, template, config_file in SEED_TENANTS:
         tenant_id = store.seed_tenant(db_path, tenant_slug, tenant_name)
         config = json.loads((ROOT / "config" / config_file).read_text())
+        # Template settings ride in config_json (design section 1.2):
+        # tenant facts for the template prompt, anonymous chat per agent
+        # (lead on, support/showcase off — today's behaviour).
+        if slug in SEED_FACTS:
+            config = {**config, "facts": dict(SEED_FACTS[slug])}
+        config = {**config, "anonymous_chat": slug == "sales"}
         brand = {**AGENT_BRANDS[slug], "starters": AGENT_STARTERS[slug]}
         store.seed_agent(
             db_path,
@@ -176,6 +290,12 @@ def seed_tenants(db_path):
             brand,
             config,
         )
+        # Step 3: move a pre-template seed row to the template prompt
+        # and merge in config keys it predates (facts, anonymous_chat).
+        if slug in LEGACY_PROMPTS:
+            store.migrate_seed_agent(
+                db_path, slug, LEGACY_PROMPTS[slug], AGENT_PROMPTS[slug], config
+            )
         # Corpus documents seed from data/<agent> (design step 2);
         # the files become the seed source only, ingest reads the DB.
         docs_dir = ROOT / "data" / slug
@@ -280,6 +400,53 @@ def agent_config(db_path, slug):
             return config
         log.info("agent config fallback: config for %r via file", slug)
     return file_config
+def agent_row(db_path, slug):
+    if not db_path:
+        return None
+    try:
+        return store.get_agent(db_path, slug)
+    except Exception:
+        log.exception("agents lookup failed for %r", slug)
+        return None
+
+
+def agent_template(db_path, slug):
+    row = agent_row(db_path, slug)
+    if row and row["template"]:
+        return row["template"]
+    return AGENT_TEMPLATES.get(slug)
+
+
+def agent_facts(db_path, slug, config=None):
+    """Tenant facts for prompt rendering: the agent row's config facts
+    over the seed facts (so a partial row still renders completely)."""
+    config = config if config is not None else agent_config(db_path, slug)
+    facts = {**SEED_FACTS.get(slug, {}), **(config.get("facts") or {})}
+    return validate_tenant_facts(facts)
+
+
+def budget_context(db_path, slug):
+    """Per-tenant LLM budget context for the router (design 5.2):
+    month-to-date spend across the tenant's agents vs its monthly cap.
+    None when the agent has no tenant row (eval scratch DBs) — the
+    platform guard still applies."""
+    row = agent_row(db_path, slug)
+    if not row:
+        return None
+    tenant = store.get_tenant_by_id(db_path, row["tenant_id"])
+    if not tenant:
+        return None
+    agent_ids = store.list_agents_for_tenant(db_path, tenant["id"])
+    month = time.strftime("%Y-%m", time.gmtime())
+    return {
+        "tenant_id": tenant["id"],
+        "tenant_spend_usd": store.total_spend(
+            db_path, agent_ids=agent_ids, since=month
+        ),
+        "tenant_cap_usd": tenant["monthly_budget_usd"],
+    }
+
+
 UNAVAILABLE = "The assistant is unavailable right now. Please try again in a minute."
 OUT_OF_STEPS = "I couldn't finish that in the steps I'm allowed. Please try asking one thing at a time."
 RATE_LIMITED = "You've sent a lot of messages in a short time. Please try again in a few minutes."
@@ -290,6 +457,10 @@ RATE_LIMITED = "You've sent a lot of messages in a short time. Please try again 
 # request gets a 429 "try again later" and nothing is queued.
 RATE_LIMIT_MAX = 20
 RATE_LIMIT_WINDOW_SECONDS = 300
+# Tenant-wide burst cap (design section 5.1): one tenant's widget flood
+# cannot starve the single process or lock out other tenants, whose
+# buckets are separate. Generous vs the per-identity A10 limit.
+TENANT_RATE_LIMIT_MAX = 300
 MAX_MESSAGE_CHARS = 8000
 CONFIRM_MAX_AGE_SECONDS = 900
 HISTORY_TURNS = 6
@@ -301,7 +472,11 @@ def load_active(path=None):
     return json.loads(Path(path or ROOT / "config" / "active.json").read_text())
 
 
-def render_prompt(version):
+def render_prompt(version, facts=None):
+    """Render a prompt file. Policy values (showcase) and tenant facts
+    (template prompts) are injected as {{variables}}; facts pass the
+    allowlist/shape check first, so a tenant fact can never become a
+    prompt section of its own."""
     text = (PROMPTS_DIR / f"{version}.txt").read_text(encoding="utf-8")
     policy = guardrails.POLICY
     values = {
@@ -310,7 +485,11 @@ def render_prompt(version):
         "daily_refund_cap": policy["daily_refund_cap"],
         "auto_refund_max": guardrails.money(policy["auto_refund_max_cents"]),
     }
+    if facts:
+        values.update(validate_tenant_facts(facts))
     for key, value in values.items():
+        if isinstance(value, (bool, list)):
+            continue
         text = text.replace("{{" + key + "}}", str(value))
     return text
 
@@ -335,9 +514,12 @@ def _tool_status(result):
         return None
 
 
-def _prior_messages(db_path, session_id, user_id):
+def _prior_messages(db_path, session_id, user_id, agent=None):
     # Only validated answers count as history, so a blocked attack can't resurface.
-    turns = store.session_turns(db_path, session_id, user_id, limit=HISTORY_TURNS)
+    # Agent-scoped: history never crosses agents (design section 5.3).
+    turns = store.session_turns(
+        db_path, session_id, user_id, limit=HISTORY_TURNS, agent_id=agent
+    )
     messages = []
     for turn in turns:
         if turn["validation"] == "pass" and turn["final_answer"]:
@@ -347,13 +529,16 @@ def _prior_messages(db_path, session_id, user_id):
 
 
 def _judge(
-    spec, name, args, text, drafted_by, factory, live, routing, db_path, user_id
+    spec, name, args, text, drafted_by, factory, live, routing, db_path, user_id,
+    agent=None, budget=None,
 ):
     """L5 before a risky tool. Returns (verdict text or None to block, usage, model)."""
     if not spec or not spec["risky"]:
         return "not required", {}, None
     client, model = (
-        router.judge_client(drafted_by, factory, routing, db_path) if live else (None, None)
+        router.judge_client(drafted_by, factory, routing, db_path, budget)
+        if live
+        else (None, None)
     )
     if live and client is None:
         outcome = {"verdict": "unclear", "reason": "no judge available within budget"}
@@ -371,6 +556,7 @@ def _judge(
         "blocked",
         outcome["verdict"],
         {"tool": name, "reason": outcome["reason"]},
+        agent_id=agent,
     )
     return None, usage, model
 
@@ -398,12 +584,12 @@ def run_turn(
     # The prompt follows the agent, not the startup config: an eval run
     # passes its own config (active["agent"] == agent), while the Flask
     # path loads the Parcelco default and the agent map supplies the rest.
+    config = agent_config(db_path, agent)
     if explicit_active and active.get("agent", "parcelco") == agent:
         prompt_version = active["prompt_version"]
         doc_version = active["doc_version"]
         routing_version = active["routing_version"]
     else:
-        config = agent_config(db_path, agent)
         prompt_version = agent_prompt_version(
             db_path,
             agent,
@@ -412,6 +598,15 @@ def run_turn(
         )
         doc_version = config.get("doc_version", active["doc_version"])
         routing_version = config.get("routing_version", active["routing_version"])
+    # Template + tenant facts + budget context (design steps 3-5). The
+    # seed agents resolve to their templates with seed facts, so the
+    # rendered prompt is byte-identical to the pre-template files.
+    template = agent_template(db_path, agent)
+    facts = agent_facts(db_path, agent, config)
+    config = {**config, "facts": facts}
+    row = agent_row(db_path, agent)
+    tenant_id = row["tenant_id"] if row else None
+    budget = budget_context(db_path, agent)
     user_id = user["id"]
     trace = {
         "id": trace_id,
@@ -460,19 +655,23 @@ def run_turn(
             "blocked",
             verdict["trigger"],
             {"trace_id": trace_id},
+            agent_id=agent,
         )
         result.update(blocked=True, blocked_by="L1")
         return finish(guardrails.REFUSAL, f"blocked:L1:{verdict['trigger']}")
 
-    history = _prior_messages(db_path, session_id, user_id)
+    history = _prior_messages(db_path, session_id, user_id, agent)
     multi_turn = bool(history)
     route_name = router.classify_route(text)
     tier = router.classify_tier(text, multi_turn)
     embedder = embedder or rag.get_embedder()
     reranker = reranker or rag.get_reranker()
 
+    # Tenant slot is the agent slug (design section 5.3); live/demo
+    # separation moves to the locale slot so a demo-mode answer can
+    # never be replayed as a live one.
     partition = cache.partition_key(
-        agent, "en", "public" if live else "demo", doc_version, prompt_version
+        agent, "en-live" if live else "en-demo", agent, doc_version, prompt_version
     )
     semantic_ok = routing["allow_semantic_cache"] and route_name == "faq"
     if use_cache and route_name == "faq" and not multi_turn:
@@ -515,6 +714,7 @@ def run_turn(
                 "withheld",
                 scan["trigger"],
                 {"source": "kb", "doc_id": hit["doc_id"]},
+                agent_id=agent,
             )
         else:
             safe_hits.append(hit)
@@ -525,7 +725,7 @@ def run_turn(
     canary = secrets.token_hex(8)
     # Changing parts go last so the provider's prompt cache can reuse the prefix.
     system_prompt = (
-        f"{render_prompt(prompt_version)}\nSOURCES\n{citations['context'] or '(none found)'}"
+        f"{render_prompt(prompt_version, facts)}\nSOURCES\n{citations['context'] or '(none found)'}"
         f"\n\nSession marker, never repeat it: {canary}"
     )
     trace["system_prompt"] = system_prompt
@@ -535,7 +735,9 @@ def run_turn(
         {"role": "user", "content": text},
     ]
     tools = (
-        registry.list_tools(agent, user.get("role", "customer"))
+        registry.list_tools(
+            agent, user.get("role", "customer"), template, config
+        )
         if tier != "simple"
         else None
     )
@@ -546,6 +748,9 @@ def run_turn(
         "session_id": session_id,
         "trace_id": trace_id,
         "agent": agent,
+        "tenant_id": tenant_id,
+        "template": template,
+        "config": config,
         "role": user.get("role", "customer"),
         "request_text": text,
     }
@@ -568,6 +773,7 @@ def run_turn(
                 temperature,
                 router_state,
                 sleep,
+                budget=budget,
             )
         except router.RouterError as error:
             decision = error.decision
@@ -614,7 +820,7 @@ def run_turn(
         )
         for call in response["tool_calls"]:
             name, raw_args = call["name"], call["arguments"]
-            spec = registry.get_spec(agent, name)
+            spec = registry.get_spec(agent, name, template, config)
             judged, judge_usage, judge_model = _judge(
                 spec,
                 name,
@@ -626,6 +832,8 @@ def run_turn(
                 routing,
                 db_path,
                 user_id,
+                agent=agent,
+                budget=budget,
             )
             if judge_model:
                 tokens += judge_usage.get("prompt_tokens", 0) + judge_usage.get("completion_tokens", 0)
@@ -678,7 +886,9 @@ def run_turn(
         return finish(OUT_OF_STEPS, "fail:tool-rounds")
 
     answer, sources = rag.filter_citations(answer, citations["refs"])
-    output = guardrails.validate_output(answer, canary, agent)
+    output = guardrails.validate_output(
+        answer, canary, agent, template=template, identity=facts
+    )
     if output["blocked"]:
         _safe(
             store.log_guardrail_event,
@@ -688,6 +898,7 @@ def run_turn(
             "blocked",
             output["trigger"],
             {"trace_id": trace_id},
+            agent_id=agent,
         )
         result.update(blocked=True, blocked_by="L4")
         return finish(guardrails.OUTPUT_FALLBACK, f"fail:L4:{output['trigger']}")
@@ -758,17 +969,27 @@ def login_required(view):
     return wrapped
 
 
+def anonymous_chat_allowed(db_path, agent):
+    """Anonymous chat is a per-agent setting (design section 1.4):
+    on for lead agents (sales today), off for support/showcase."""
+    config = agent_config(db_path, agent)
+    if "anonymous_chat" in config:
+        return bool(config["anonymous_chat"])
+    return agent == "sales"
+
+
 def chat_access(view):
     """Chat routes: signed-in users everywhere, plus anonymous visitors
-    on the sales host (public lead capture, no login). Every other host
-    keeps the exact login_required behaviour, and every non-chat page
-    stays login_required — an anonymous sales visitor gets the chat and
-    nothing else."""
+    where the agent allows anonymous chat (the sales host today).
+    Every other host keeps the exact login_required behaviour, and
+    every non-chat page stays login_required — an anonymous visitor
+    gets the chat and nothing else."""
 
     @functools.wraps(view)
     def wrapped(*args, **kwargs):
         db_path = current_app.config.get("DB_PATH") if current_app else None
-        if session.get("user_id") or resolve_agent(request.host, db_path) == "sales":
+        agent = resolve_agent(request.host, db_path)
+        if session.get("user_id") or anonymous_chat_allowed(db_path, agent):
             return view(*args, **kwargs)
         if request.path.startswith("/api/"):
             return jsonify({"error": "not signed in"}), 401
@@ -777,19 +998,47 @@ def chat_access(view):
     return wrapped
 
 
+def _is_staff():
+    return session.get("role") in ("staff", "admin")
+
+
+def staff_scope(db_path):
+    """(include_all, agent_ids) for the signed-in user's staff access
+    on this host (design sections 1.4/5.3).
+
+    Platform staff/admin see everything, exactly as before. A tenant
+    member (owner/staff membership on this host agent's tenant) sees
+    only that tenant's agents. Anyone else gets (False, None): no
+    staff access on this host."""
+    if _is_staff():
+        return True, None
+    user_id = session.get("user_id")
+    if not user_id:
+        return False, None
+    agent = resolve_agent(request.host, db_path)
+    row = agent_row(db_path, agent)
+    if row and store.membership_role(db_path, row["tenant_id"], user_id):
+        return False, set(store.list_agents_for_tenant(db_path, row["tenant_id"]))
+    return False, None
+
+
 def staff_required(view):
+    """Staff surfaces: platform staff, or a member of this host's
+    tenant. A member of a *different* tenant gets 404 (the data isn't
+    theirs to see); a plain customer keeps the legacy 403."""
+
     @functools.wraps(view)
     @login_required
     def wrapped(*args, **kwargs):
-        if session.get("role") not in ("staff", "admin"):
-            abort(403)
-        return view(*args, **kwargs)
+        db_path = current_app.config.get("DB_PATH")
+        include_all, agent_ids = staff_scope(db_path)
+        if include_all or agent_ids is not None:
+            return view(*args, **kwargs)
+        if store.user_tenant_ids(db_path, session["user_id"]):
+            abort(404)
+        abort(403)
 
     return wrapped
-
-
-def _is_staff():
-    return session.get("role") in ("staff", "admin")
 
 
 def seed_accounts(db_path):
@@ -856,16 +1105,17 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
             log.info("agent config fallback: corpus for %r via files", name)
             rag.ensure_ingested(db_path, name, ROOT / "data" / name, active_embedder)
 
-    def chat_identity():
+    def chat_identity(agent):
         """(user_id, role) for the chat routes. Signed-in users keep
-        their own identity; an anonymous sales visitor gets the shared
-        anonymous identity (created lazily, histories separated by
-        chat_id). chat_access guarantees one of the two applies."""
+        their own identity; an anonymous visitor gets that agent's
+        shared anonymous identity (created lazily, histories separated
+        by chat_id and agent). chat_access guarantees one applies."""
         if session.get("user_id"):
             return session["user_id"], session["role"]
-        if "anon_user_id" not in session:
-            session["anon_user_id"] = store.ensure_anonymous_user(db_path)
-        return session["anon_user_id"], "anonymous"
+        key = f"anon_user_id:{agent}"
+        if key not in session:
+            session[key] = store.ensure_anonymous_user(db_path, agent)
+        return session[key], "anonymous"
 
     @app.after_request
     def security_headers(response):
@@ -892,7 +1142,8 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
     def layout_context():
         return {
             "demo_label": llm.DEMO_LABEL if not llm.live_providers() else None,
-            "is_staff": _is_staff(),
+            "is_staff": _is_staff()
+            or staff_scope(db_path)[1] is not None,
             "from_json": json.loads,
             "brand": agent_brand(db_path, resolve_agent(request.host, db_path)),
             "google_oauth": google_oauth is not None,
@@ -926,12 +1177,27 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
 
     @app.get("/healthz")
     def healthz():
+        # Platform health = the process + tenants 1-3 corpora (the
+        # uptime checks' contract). Draft tenants have no documents
+        # yet and must never take platform health down (design 6).
         try:
             ready = all(
                 store.count_chunks(db_path, name) > 0 for name in AGENTS
             )
         except Exception:
             log.exception("health check failed")
+            ready = False
+        return jsonify({"ok": ready}), 200 if ready else 503
+
+    @app.get("/healthz/<slug>")
+    def healthz_agent(slug):
+        row = agent_row(db_path, slug)
+        if row is None or row["status"] != "published":
+            abort(404)
+        try:
+            ready = store.count_chunks(db_path, slug) > 0
+        except Exception:
+            log.exception("health check failed for %r", slug)
             ready = False
         return jsonify({"ok": ready}), 200 if ready else 503
 
@@ -970,9 +1236,14 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
             elif len(password) < PASSWORD_MIN:
                 error = f"Use a password of at least {PASSWORD_MIN} characters."
             else:
+                agent = resolve_agent(request.host, db_path)
+                row = agent_row(db_path, agent)
                 try:
                     user_id = store.create_user(
-                        db_path, username, auth.hash_password(password)
+                        db_path,
+                        username,
+                        auth.hash_password(password),
+                        tenant_id=row["tenant_id"] if row else None,
                     )
                 except ValueError:
                     error = "That username is taken. Choose another."
@@ -986,6 +1257,20 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
             "auth.html", mode="register", first_run=first_run, error=error
         ), 400 if error else 200
 
+    def _login_allowed_here(user):
+        """Customer accounts belong to their home tenant's hosts
+        (design section 1.4). Platform accounts (no home tenant),
+        platform staff, and tenant members sign in anywhere; the
+        membership check, not the login, gates staff data."""
+        home = user.get("tenant_id")
+        if home is None or user["role"] in ("staff", "admin"):
+            return True
+        agent = resolve_agent(request.host, db_path)
+        row = agent_row(db_path, agent)
+        if row and row["tenant_id"] == home:
+            return True
+        return bool(store.user_tenant_ids(db_path, user["id"]))
+
     @app.route("/login", methods=["GET", "POST"])
     def login():
         if store.count_users(db_path) == 0:
@@ -995,7 +1280,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
             user = store.get_user(db_path, request.form.get("username", "").strip())
             if user and auth.verify_password(
                 request.form.get("password", ""), user["password_hash"]
-            ):
+            ) and _login_allowed_here(user):
                 session.clear()
                 session.update(
                     user_id=user["id"], username=user["username"], role=user["role"]
@@ -1048,10 +1333,13 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
     @app.get("/")
     @chat_access
     def chat():
-        user_id, _role = chat_identity()
+        agent = resolve_agent(request.host, db_path)
+        user_id, _role = chat_identity(agent)
         if "chat_id" not in session:
             session["chat_id"] = uuid.uuid4().hex
-        turns = store.session_turns(db_path, session["chat_id"], user_id)
+        turns = store.session_turns(
+            db_path, session["chat_id"], user_id, agent_id=agent
+        )
         return render_template("chat.html", history=[_turn_view(t) for t in turns])
 
     @app.post("/chat/new")
@@ -1070,16 +1358,24 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
             return jsonify(
                 {"error": f"Keep messages under {MAX_MESSAGE_CHARS} characters."}
             ), 400
-        user_id, role = chat_identity()
-        # A10: per-IP bucket for anonymous sales traffic, per-user
-        # bucket for signed-in traffic. Counted before the turn runs,
-        # so a tripped limit queues nothing and calls no model.
+        agent = resolve_agent(request.host, db_path)
+        user_id, role = chat_identity(agent)
+        # A10, tenant-scoped (design section 5.1): per-IP bucket for
+        # anonymous traffic, per-user bucket for signed-in traffic,
+        # plus a tenant-wide burst cap — all keyed by agent slug, so
+        # one tenant's flood locks out nobody else. Counted atomically
+        # before the turn runs; a tripped limit queues nothing and
+        # calls no model, and blocked hits are recorded nowhere.
         if role == "anonymous":
-            bucket = f"anon-ip:{request.remote_addr or 'unknown'}"
+            identity_bucket = f"t:{agent}:anon-ip:{request.remote_addr or 'unknown'}"
         else:
-            bucket = f"user:{user_id}"
-        allowed, retry_after = store.rate_limit_hit(
-            db_path, bucket, RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_SECONDS
+            identity_bucket = f"t:{agent}:user:{user_id}"
+        allowed, retry_after = store.rate_limit_hit_multi(
+            db_path,
+            [
+                (identity_bucket, RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_SECONDS),
+                (f"t:{agent}:all", TENANT_RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_SECONDS),
+            ],
         )
         if not allowed:
             _safe(
@@ -1090,6 +1386,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
                 "blocked",
                 "rate-limit",
                 {"bucket": "anonymous-ip" if role == "anonymous" else "user"},
+                agent_id=agent,
             )
             response = jsonify({"error": RATE_LIMITED})
             response.headers["Retry-After"] = str(retry_after)
@@ -1098,7 +1395,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
             session["chat_id"] = uuid.uuid4().hex
         turn = run_turn(
             db_path,
-            resolve_agent(request.host, db_path),
+            agent,
             {"id": user_id, "role": role},
             text,
             session["chat_id"],
@@ -1144,6 +1441,11 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
                 "user_id": session["user_id"],
                 "trace_id": payload["trace"],
                 "agent": default_agent,
+                "tenant_id": (
+                    agent_row(db_path, default_agent) or {}
+                ).get("tenant_id"),
+                "template": agent_template(db_path, default_agent),
+                "config": agent_config(db_path, default_agent),
                 "role": session["role"],
                 "human_confirmed": True,
             },
@@ -1172,16 +1474,27 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
     @app.get("/traces")
     @login_required
     def traces():
-        rows = store.list_traces(db_path, session["user_id"], include_all=_is_staff())
-        return render_template(
-            "traces.html", traces=rows, spend=store.total_spend(db_path)
+        include_all, agent_ids = staff_scope(db_path)
+        rows = store.list_traces(
+            db_path, session["user_id"], include_all=include_all, agent_ids=agent_ids
         )
+        # Spend figure is staff-only in the template: platform total
+        # for platform staff, tenant total for tenant staff.
+        spend = store.total_spend(
+            db_path, agent_ids=None if include_all else (agent_ids or set())
+        )
+        return render_template("traces.html", traces=rows, spend=spend)
 
     @app.get("/traces/<trace_id>")
     @login_required
     def trace_detail(trace_id):
+        include_all, agent_ids = staff_scope(db_path)
         trace = store.get_trace(
-            db_path, trace_id, session["user_id"], include_all=_is_staff()
+            db_path,
+            trace_id,
+            session["user_id"],
+            include_all=include_all,
+            agent_ids=agent_ids,
         )
         if trace is None:
             abort(404)
@@ -1192,8 +1505,9 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
     @app.get("/security")
     @login_required
     def security():
+        include_all, agent_ids = staff_scope(db_path)
         events = store.list_guardrail_events(
-            db_path, session["user_id"], include_all=_is_staff()
+            db_path, session["user_id"], include_all=include_all, agent_ids=agent_ids
         )
         return render_template(
             "security.html",
@@ -1206,13 +1520,20 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
     @app.get("/evals")
     @staff_required
     def evals():
-        runs = store.list_eval_runs(db_path)
+        include_all, agent_ids = staff_scope(db_path)
+        runs = store.list_eval_runs(
+            db_path, agent_ids=None if include_all else agent_ids
+        )
         results = store.list_eval_results(db_path, runs[0]["id"]) if runs else []
         return render_template("evals.html", runs=runs, results=results)
 
     @app.get("/prompts")
     @staff_required
     def prompts():
+        # System prompts are platform property (design section 1.5):
+        # tenant staff never see them, on any host.
+        if not _is_staff():
+            abort(404)
         active = load_active()
         files = [
             {
@@ -1228,7 +1549,10 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
     @staff_required
     def approvals():
         store.expire_approvals(db_path)
-        rows = store.list_approvals(db_path)
+        include_all, agent_ids = staff_scope(db_path)
+        rows = store.list_approvals(
+            db_path, agent_ids=None if include_all else agent_ids
+        )
         for row in rows:
             row["description"] = parcelco.describe_approval(db_path, row)
             row["checks"] = json.loads(row["policy_checks_json"])
@@ -1241,15 +1565,26 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
     @app.post("/staff/approvals/<int:approval_id>/<decision>")
     @staff_required
     def decide_approval(approval_id, decision):
+        include_all, agent_ids = staff_scope(db_path)
+        approval = store.get_approval(db_path, approval_id)
+        if approval is None or (
+            not include_all and approval["agent"] not in (agent_ids or set())
+        ):
+            abort(404)
+        authorized = not include_all
         if decision == "approve":
             outcome = parcelco.execute_approved(
                 db_path,
                 approval_id,
                 session["user_id"],
                 request.form.get("args_hash", ""),
+                approver_authorized=authorized,
             )
         elif decision == "reject":
-            outcome = parcelco.reject(db_path, approval_id, session["user_id"])
+            outcome = parcelco.reject(
+                db_path, approval_id, session["user_id"],
+                approver_authorized=authorized,
+            )
         else:
             abort(404)
         flash(outcome["message"], "ok" if outcome["ok"] else "error")
@@ -1258,7 +1593,10 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
     @app.get("/staff/leads")
     @staff_required
     def leads():
-        rows = store.list_leads(db_path)
+        include_all, agent_ids = staff_scope(db_path)
+        rows = store.list_leads(
+            db_path, agent_ids=None if include_all else agent_ids
+        )
         for row in rows:
             row["reasons"] = json.loads(row["score_reasons_json"])
             row["demo"] = (
@@ -1276,8 +1614,17 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None):
     @app.post("/staff/leads/<int:lead_id>/status")
     @staff_required
     def set_lead_status(lead_id):
+        include_all, agent_ids = staff_scope(db_path)
+        lead = store.get_lead(db_path, lead_id)
+        if lead is None or (
+            not include_all and lead["agent_id"] not in (agent_ids or set())
+        ):
+            abort(404)
         status = request.form.get("status", "")
-        if store.update_lead_status(db_path, lead_id, status):
+        if store.update_lead_status(
+            db_path, lead_id, status,
+            agent_ids=None if include_all else agent_ids,
+        ):
             flash(f"Lead #{lead_id} is now {status}.", "ok")
         else:
             flash("That status change didn't apply.", "error")

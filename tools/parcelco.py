@@ -35,6 +35,7 @@ def _deny(ctx, verdict, order_id, amount):
         "blocked",
         next((c["name"] for c in verdict["checks"] if not c["passed"]), None),
         {"order_id": order_id, "amount": amount, "reason": verdict["reason"]},
+        agent_id=ctx.get("agent", "parcelco"),
     )
     raise ToolError(f"Refund not allowed, nothing was executed. {verdict['reason']}")
 
@@ -71,6 +72,7 @@ def check_order_status(args, ctx):
                 "withheld",
                 scan["trigger"],
                 {"source": "order-note", "order_id": order["id"]},
+                agent_id=ctx.get("agent", "parcelco"),
             )
             result["note"] = "[withheld: failed a safety scan]"
         else:
@@ -135,7 +137,7 @@ def issue_refund(args, ctx):
             if outcome == "duplicate"
             else "The daily refund limit has been reached."
         )
-        store.log_guardrail_event(db_path, user_id, "L6", "blocked", outcome, summary)
+        store.log_guardrail_event(db_path, user_id, "L6", "blocked", outcome, summary, agent_id=ctx.get("agent", "parcelco"))
         raise ToolError(f"Refund not allowed, nothing was executed. {message}")
     return {**summary, "status": "refunded", "message": f"Refunded {money(cents)}."}
 
@@ -157,6 +159,7 @@ def open_ticket(args, ctx):
         args["subject"],
         args["description"],
         priority,
+        agent_id=ctx.get("agent", "parcelco"),
     )
     return {
         "status": "opened",
@@ -181,7 +184,7 @@ def describe_approval(db_path, approval):
     )
 
 
-def execute_approved(db_path, approval_id, approver_id, expected_hash):
+def execute_approved(db_path, approval_id, approver_id, expected_hash, approver_authorized=False):
     """Run a staff-approved refund exactly once. Returns {"ok": bool, "message": str}."""
     store.expire_approvals(db_path)
     approval = store.get_approval(db_path, approval_id)
@@ -190,12 +193,17 @@ def execute_approved(db_path, approval_id, approver_id, expected_hash):
 
     def refuse(trigger, message):
         store.log_guardrail_event(
-            db_path, approver_id, "L6", "blocked", trigger, {"approval_id": approval_id}
+            db_path, approver_id, "L6", "blocked", trigger, {"approval_id": approval_id},
+            agent_id=approval["agent"] if approval else "parcelco",
         )
         return {"ok": False, "message": message}
 
     approver = store.get_user_by_id(db_path, approver_id)
-    if approver is None or approver["role"] not in ("staff", "admin"):
+    # Platform staff/admin, or a tenant member the caller (app staff
+    # scope check) has already authorized for this approval's agent.
+    if approver is None or (
+        approver["role"] not in ("staff", "admin") and not approver_authorized
+    ):
         return refuse("approver-not-staff", "Only staff can approve refunds.")
     if approval["status"] == "expired":
         return refuse("expired", "This approval expired, so the refund will not run.")
@@ -250,6 +258,7 @@ def execute_approved(db_path, approval_id, approver_id, expected_hash):
         "allowed",
         "approval-executed",
         {"approval_id": approval_id},
+        agent_id=approval["agent"],
     )
     return {
         "ok": True,
@@ -257,9 +266,11 @@ def execute_approved(db_path, approval_id, approver_id, expected_hash):
     }
 
 
-def reject(db_path, approval_id, approver_id, note="Rejected by staff"):
+def reject(db_path, approval_id, approver_id, note="Rejected by staff", approver_authorized=False):
     approver = store.get_user_by_id(db_path, approver_id)
-    if approver is None or approver["role"] not in ("staff", "admin"):
+    if approver is None or (
+        approver["role"] not in ("staff", "admin") and not approver_authorized
+    ):
         return {"ok": False, "message": "Only staff can reject refunds."}
     if not store.reject_approval(db_path, approval_id, approver_id, note):
         return {"ok": False, "message": "This approval is no longer open."}

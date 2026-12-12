@@ -71,7 +71,11 @@ def test_seed_agent_equals_dicts(seeded, slug, tenant_id, template, config_file)
         "starters": agent_app.AGENT_STARTERS[slug],
     }
     config = json.loads((agent_app.ROOT / "config" / config_file).read_text())
-    assert row["config"] == config
+    # Step 3 template settings ride along: tenant facts + anonymous chat.
+    expected = {**config, "anonymous_chat": slug == "sales"}
+    if slug in agent_app.SEED_FACTS:
+        expected["facts"] = agent_app.SEED_FACTS[slug]
+    assert row["config"] == expected
     assert row["doc_version"] == config["doc_version"]
     assert row["routing_version"] == config["routing_version"]
 
@@ -97,9 +101,14 @@ def test_seed_domains_equal_host_map_plus_showcase(seeded):
 
 @pytest.mark.parametrize("slug", ["scoopy", "sales"])
 def test_seeded_prompt_renders_byte_identical(seeded, slug):
+    """Template prompt + seed facts == the pre-template prompt file,
+    byte for byte (design step 3 verification)."""
     row = store.get_agent(seeded, slug)
-    rendered = agent_app.render_prompt(row["prompt_version"])
-    assert rendered == agent_app.render_prompt(agent_app.AGENT_PROMPTS[slug])
+    assert row["prompt_version"] == agent_app.AGENT_PROMPTS[slug]
+    rendered = agent_app.render_prompt(
+        row["prompt_version"], agent_app.agent_facts(seeded, slug)
+    )
+    assert rendered == agent_app.render_prompt(agent_app.LEGACY_PROMPTS[slug])
     assert "{{" not in rendered
 
 
@@ -167,8 +176,9 @@ def test_init_db_migrates_old_shape_db(tmp_path):
         assert conn.execute("SELECT username, tenant_id, email FROM users").fetchone() == (
             "demo", None, None,
         )
+        # Step 4 backfill: the order ticket is Parcelco's.
         assert conn.execute("SELECT subject, agent_id FROM tickets").fetchone() == (
-            "s", None,
+            "s", "parcelco",
         )
     # Seeding works on the migrated database too.
     agent_app.seed_tenants(path)
@@ -235,7 +245,7 @@ def test_agent_brand_dict_fallback_is_logged(db, caplog):
 
 
 def test_agent_prompt_version_reads_db_first(seeded):
-    assert agent_app.agent_prompt_version(seeded, "scoopy", "fallback") == "scoopy.v2"
+    assert agent_app.agent_prompt_version(seeded, "scoopy", "fallback") == "support.v1"
     _execute(
         seeded, "UPDATE agents SET prompt_version = 'scoopy.v1' WHERE id = 'scoopy'"
     )
@@ -265,9 +275,14 @@ def test_create_app_seeds_tenants(tmp_path):
 
 def test_agent_config_reads_db_first(seeded):
     config = agent_app.agent_config(seeded, "scoopy")
-    assert config == json.loads(
+    file_config = json.loads(
         (agent_app.ROOT / "config" / "scoopy.json").read_text()
     )
+    assert config == {
+        **file_config,
+        "facts": agent_app.SEED_FACTS["scoopy"],
+        "anonymous_chat": False,
+    }
     _execute(seeded, "UPDATE agents SET doc_version = 7 WHERE id = 'scoopy'")
     assert agent_app.agent_config(seeded, "scoopy")["doc_version"] == 7
 
@@ -275,7 +290,7 @@ def test_agent_config_reads_db_first(seeded):
 def test_agent_config_file_fallback_is_logged(db, caplog):
     with caplog.at_level("INFO", logger="app"):
         config = agent_app.agent_config(db, "sales")
-    assert config["prompt_version"] == "sales.v2"
+    assert config["prompt_version"] == "lead.v1"
     assert "agent config fallback" in caplog.text
 
 

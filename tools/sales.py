@@ -179,17 +179,19 @@ def lookup_demo(args, ctx):
                 examples.append({"name": name, "city": None})
     examples = examples[:3]
 
+    facts = (ctx.get("config") or {}).get("facts") or {}
+    business = facts.get("business_name") or "Merolearns Studio"
     matched = bool(region or group)
     if matched:
         note = (
             "These are free concept mockups from the demo library. "
-            "On the intro call, Merolearns Studio walks through a demo "
+            f"On the intro call, {business} walks through a demo "
             "built for the prospect's own business."
         )
     else:
         note = (
-            "No library demo matches yet — that is fine. Merolearns "
-            "Studio builds a fresh free demo for the prospect's own "
+            "No library demo matches yet — that is fine. "
+            f"{business} builds a fresh free demo for the prospect's own "
             "business before the intro call."
         )
     return {
@@ -202,8 +204,8 @@ def lookup_demo(args, ctx):
         "type_known": type_known,
         "examples": examples,
         "disclaimer": DISCLAIMER,
-        "library_url": LIBRARY_URL,
-        "booking_url": BOOKING_URL,
+        "library_url": facts.get("demo_library_url") or LIBRARY_URL,
+        "booking_url": facts.get("booking_url") or BOOKING_URL,
         "fresh_demo_offer": True,
         "note": note,
     }
@@ -323,7 +325,7 @@ def capture_lead(args, ctx):
     lead_id = store.create_lead(
         ctx["db_path"],
         {
-            "agent_id": "sales",
+            "agent_id": ctx.get("agent", "sales"),
             "user_id": ctx.get("user_id"),
             "session_id": ctx.get("session_id"),
             "business_type": fields["business_type"],
@@ -361,9 +363,13 @@ def capture_lead(args, ctx):
         "score_band": band,
         "missing_fields": missing,
         "demo_match": demo,
-        "booking_url": BOOKING_URL,
+        "booking_url": ((ctx.get("config") or {}).get("facts") or {}).get(
+            "booking_url"
+        )
+        or BOOKING_URL,
         "next_step": (
-            "Merolearns Studio staff will follow up by phone. The "
+            f"{((ctx.get('config') or {}).get('facts') or {}).get('business_name') or 'Merolearns Studio'} "
+            "staff will follow up by phone. The "
             "prospect can also book a 15-minute intro call at the "
             "booking link."
         ),

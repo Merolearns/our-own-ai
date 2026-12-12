@@ -372,6 +372,7 @@ def retrieve(
     return [
         {
             "chunk_id": chunk_id,
+            "agent_id": agent,
             "doc_id": by_id[chunk_id]["doc_id"],
             "title": by_id[chunk_id]["title"],
             "section": by_id[chunk_id]["section"],

@@ -491,6 +491,18 @@ def init_db(db_path) -> None:
             "CREATE INDEX IF NOT EXISTS idx_traces_agent "
             "ON traces(agent_id, created_at)"
         )
+        # Step 4 backfill (design section 1.3): tickets predate the
+        # agent_id column. Order tickets are Parcelco's; the only other
+        # ticket source is the Scoopy callback tool. Only NULL rows are
+        # touched, so this is idempotent and never rewrites a stamped row.
+        conn.execute(
+            "UPDATE tickets SET agent_id = 'parcelco'"
+            " WHERE agent_id IS NULL AND order_id IS NOT NULL"
+        )
+        conn.execute(
+            "UPDATE tickets SET agent_id = 'scoopy'"
+            " WHERE agent_id IS NULL AND order_id IS NULL"
+        )
 
 
 def backup(source_path, target_path) -> None:
@@ -502,14 +514,19 @@ def backup(source_path, target_path) -> None:
 # Users
 
 
-def create_user(db_path, username, password_hash, role="customer", google_sub=None) -> int:
+def create_user(
+    db_path, username, password_hash, role="customer", google_sub=None,
+    tenant_id=None, email=None,
+) -> int:
     """google_sub links a Google OAuth login. OAuth-only accounts carry an
-    empty password hash, so they can never sign in with a password."""
+    empty password hash, so they can never sign in with a password.
+    tenant_id is the home tenant for accounts created on a tenant host."""
     with _connect(db_path) as conn:
         try:
             cur = conn.execute(
-                "INSERT INTO users (username, password_hash, role, google_sub, created_at) VALUES (?, ?, ?, ?, ?)",
-                (username, password_hash, role, google_sub, _utc_now()),
+                "INSERT INTO users (username, password_hash, role, google_sub,"
+                " tenant_id, email, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (username, password_hash, role, google_sub, tenant_id, email, _utc_now()),
             )
             return cur.lastrowid
         except sqlite3.IntegrityError:
@@ -562,21 +579,26 @@ def count_users(db_path) -> int:
         ).fetchone()[0]
 
 
-def ensure_anonymous_user(db_path) -> int:
-    """The one shared identity behind anonymous sales chats.
+def ensure_anonymous_user(db_path, agent_id="sales") -> int:
+    """The shared anonymous identity for one agent (design section 1.4).
 
-    Created lazily on the first anonymous sales request, never at
-    startup. The empty password hash can never sign in with a password
-    (same pattern as OAuth-only accounts); histories stay separate
-    because session_turns is scoped by session_id as well as user_id.
-    """
-    user = get_user(db_path, "anonymous")
+    Sales keeps the legacy bare "anonymous" username (its existing
+    histories stay attached); every other agent gets "anonymous:<slug>"
+    so anonymous identities never mix across tenants. Created lazily,
+    never at startup. The empty password hash can never sign in with a
+    password (same pattern as OAuth-only accounts)."""
+    username = "anonymous" if agent_id == "sales" else f"anonymous:{agent_id}"
+    user = get_user(db_path, username)
     if user:
         return user["id"]
+    agent = get_agent(db_path, agent_id)
     try:
-        return create_user(db_path, "anonymous", "", "anonymous")
+        return create_user(
+            db_path, username, "", "anonymous",
+            tenant_id=agent["tenant_id"] if agent else None,
+        )
     except ValueError:  # lost a create race; the row exists now
-        return get_user(db_path, "anonymous")["id"]
+        return get_user(db_path, username)["id"]
 
 
 # Chunks
@@ -677,12 +699,34 @@ def log_trace(db_path, trace) -> None:
     for column in ("input_text", "system_prompt", "final_answer", "error"):
         index = columns.index(column)
         values[index] = _redact_text(values[index])
+    now = _utc_now()
     with _connect(db_path) as conn:
         conn.execute(
             f"INSERT INTO traces ({', '.join(columns)}, created_at)"
             f" VALUES ({', '.join('?' for _ in columns)}, ?)",
-            (*values, _utc_now()),
+            (*values, now),
         )
+        # Usage accounting rides the same transaction as the trace
+        # (design section 5.2): billing counts must not depend on the
+        # best-effort logging path. Agents without a tenant row (eval
+        # scratch DBs) simply have nothing to bill.
+        row = conn.execute(
+            "SELECT tenant_id FROM agents WHERE id = ?", (trace.get("agent_id"),)
+        ).fetchone()
+        if row:
+            conn.execute(
+                "INSERT INTO usage_monthly (tenant_id, month, turns, tokens, cost_usd)"
+                " VALUES (?, ?, 1, ?, ?)"
+                " ON CONFLICT(tenant_id, month) DO UPDATE SET"
+                " turns = turns + 1, tokens = tokens + excluded.tokens,"
+                " cost_usd = cost_usd + excluded.cost_usd",
+                (
+                    row[0],
+                    now[:7],
+                    values[columns.index("total_tokens")] or 0,
+                    values[columns.index("total_cost_usd")] or 0,
+                ),
+            )
 
 
 def log_llm_call(db_path, trace_id, step, call) -> None:
@@ -766,19 +810,39 @@ def log_retrieval_hit(db_path, trace_id, hit) -> None:
         )
 
 
-def get_trace(db_path, trace_id, user_id=None, include_all=False):
-    """A trace, scoped to its owner unless include_all (staff) is set."""
+def _agent_filter(agent_ids):
+    """SQL fragment + params scoping a query to a set of agent slugs.
+    An empty set matches nothing (a tenant with no agents sees no data,
+    never everything)."""
+    ids = sorted(agent_ids or [])
+    if not ids:
+        return "1 = 0", []
+    return f"agent_id IN ({', '.join('?' for _ in ids)})", ids
+
+
+def get_trace(db_path, trace_id, user_id=None, include_all=False, agent_ids=None):
+    """A trace, scoped to its owner unless include_all (platform staff)
+    or agent_ids (tenant staff: only their agents' traces) is set."""
     with _connect(db_path) as conn:
         row = conn.execute("SELECT * FROM traces WHERE id = ?", (trace_id,)).fetchone()
-    if row is None or (not include_all and row["user_id"] != user_id):
+    if row is None:
         return None
-    return dict(row)
+    if include_all:
+        return dict(row)
+    if agent_ids is not None:
+        return dict(row) if row["agent_id"] in agent_ids else None
+    return dict(row) if row["user_id"] == user_id else None
 
 
-def list_traces(db_path, user_id=None, include_all=False, limit=50):
+def list_traces(db_path, user_id=None, include_all=False, limit=50, agent_ids=None):
     query = "SELECT * FROM traces"
     params = []
-    if not include_all:
+    if include_all:
+        pass
+    elif agent_ids is not None:
+        fragment, params = _agent_filter(agent_ids)
+        query += f" WHERE {fragment}"
+    else:
         query += " WHERE user_id = ?"
         params.append(user_id)
     query += " ORDER BY created_at DESC LIMIT ?"
@@ -811,24 +875,43 @@ def trace_steps(db_path, trace_id):
         }
 
 
-def session_turns(db_path, session_id, user_id, limit=20):
-    """A user's turns in one session, oldest first."""
+def session_turns(db_path, session_id, user_id, limit=20, agent_id=None):
+    """A user's turns in one session, oldest first. Agent-scoped when
+    agent_id is given (design section 5.3): the same user and session id
+    on another agent's host must never surface this agent's history."""
+    query = "SELECT * FROM traces WHERE session_id = ? AND user_id = ?"
+    params = [session_id, user_id]
+    if agent_id is not None:
+        query += " AND agent_id = ?"
+        params.append(agent_id)
+    query += " ORDER BY created_at DESC LIMIT ?"
+    params.append(limit)
     with _connect(db_path) as conn:
-        rows = _rows(
-            conn.execute(
-                "SELECT * FROM traces WHERE session_id = ? AND user_id = ?"
-                " ORDER BY created_at DESC LIMIT ?",
-                (session_id, user_id, limit),
-            )
-        )
+        rows = _rows(conn.execute(query, params))
     return rows[::-1]
 
 
-def total_spend(db_path) -> float:
+def total_spend(db_path, agent_id=None, agent_ids=None, since=None) -> float:
+    """LLM spend, optionally scoped to one agent, a set of agents (a
+    tenant), and/or a created_at lower bound (ISO string; a YYYY-MM
+    prefix works for month-to-date). Unscoped is the platform total,
+    exactly as before."""
+    query = "SELECT COALESCE(SUM(total_cost_usd), 0) FROM traces"
+    clauses, params = [], []
+    if agent_id is not None:
+        clauses.append("agent_id = ?")
+        params.append(agent_id)
+    if agent_ids is not None:
+        fragment, fragment_params = _agent_filter(agent_ids)
+        clauses.append(fragment)
+        params += fragment_params
+    if since is not None:
+        clauses.append("created_at >= ?")
+        params.append(since)
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
     with _connect(db_path) as conn:
-        return conn.execute(
-            "SELECT COALESCE(SUM(total_cost_usd), 0) FROM traces"
-        ).fetchone()[0]
+        return conn.execute(query, params).fetchone()[0]
 
 
 # Cache
@@ -932,11 +1015,16 @@ def log_eval_run(db_path, run, results) -> int:
     return run_id
 
 
-def list_eval_runs(db_path, limit=20):
+def list_eval_runs(db_path, limit=20, agent_ids=None):
+    query = "SELECT * FROM eval_runs"
+    params = []
+    if agent_ids is not None:
+        fragment, params = _agent_filter(agent_ids)
+        query += f" WHERE {fragment}"
+    query += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
     with _connect(db_path) as conn:
-        return _rows(
-            conn.execute("SELECT * FROM eval_runs ORDER BY id DESC LIMIT ?", (limit,))
-        )
+        return _rows(conn.execute(query, params))
 
 
 def list_eval_results(db_path, run_id):
@@ -962,12 +1050,12 @@ def log_feedback(db_path, trace_id, rating, note=None) -> int:
 
 
 def log_guardrail_event(
-    db_path, user_id, layer, decision, trigger=None, detail=None
+    db_path, user_id, layer, decision, trigger=None, detail=None, agent_id=None
 ) -> None:
     with _connect(db_path) as conn:
         conn.execute(
             "INSERT INTO guardrail_events (created_at, user_id, layer, decision, trigger,"
-            " detail_json) VALUES (?, ?, ?, ?, ?, ?)",
+            " detail_json, agent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 _utc_now(),
                 user_id,
@@ -975,14 +1063,24 @@ def log_guardrail_event(
                 decision,
                 _redact_text(trigger),
                 _redact_text(json.dumps(_redact(detail or {}), default=str)),
+                agent_id,
             ),
         )
 
 
-def list_guardrail_events(db_path, user_id=None, include_all=False, limit=100):
+def list_guardrail_events(
+    db_path, user_id=None, include_all=False, limit=100, agent_ids=None
+):
     query = "SELECT * FROM guardrail_events"
     params = []
-    if not include_all:
+    if include_all:
+        pass
+    elif agent_ids is not None:
+        # Tenant staff see their agents' events only; legacy NULL-agent
+        # events are platform data and stay platform-only.
+        fragment, params = _agent_filter(agent_ids)
+        query += f" WHERE {fragment}"
+    else:
         query += " WHERE user_id = ?"
         params.append(user_id)
     query += " ORDER BY id DESC LIMIT ?"
@@ -1088,21 +1186,44 @@ def record_refund(
         return "ok" if cur.rowcount else "cap"
 
 
-def create_ticket(db_path, user_id, order_id, subject, description, priority) -> int:
+def create_ticket(
+    db_path, user_id, order_id, subject, description, priority, agent_id=None
+) -> int:
+    # Legacy callers without an agent keep the backfill rule: order
+    # tickets are Parcelco's, the rest are callback requests.
+    if agent_id is None:
+        agent_id = "parcelco" if order_id is not None else "scoopy"
     with _connect(db_path) as conn:
         cur = conn.execute(
-            "INSERT INTO tickets (user_id, order_id, subject, description, priority, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (user_id, order_id, _redact_text(subject), _redact_text(description), priority, _utc_now()),
+            "INSERT INTO tickets (user_id, order_id, subject, description, priority,"
+            " created_at, agent_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                user_id, order_id, _redact_text(subject),
+                _redact_text(description), priority, _utc_now(), agent_id,
+            ),
         )
         return cur.lastrowid
 
 
-def list_tickets(db_path, user_id):
+def list_tickets(db_path, user_id, agent_id=None):
+    query = "SELECT * FROM tickets WHERE user_id = ?"
+    params = [user_id]
+    if agent_id is not None:
+        query += " AND agent_id = ?"
+        params.append(agent_id)
+    query += " ORDER BY id"
+    with _connect(db_path) as conn:
+        return _rows(conn.execute(query, params))
+
+
+def list_tickets_for_agents(db_path, agent_ids, limit=100):
+    """Staff inbox view: tickets for a set of agents (one tenant)."""
+    fragment, params = _agent_filter(agent_ids)
     with _connect(db_path) as conn:
         return _rows(
             conn.execute(
-                "SELECT * FROM tickets WHERE user_id = ? ORDER BY id", (user_id,)
+                f"SELECT * FROM tickets WHERE {fragment} ORDER BY id DESC LIMIT ?",
+                (*params, limit),
             )
         )
 
@@ -1168,12 +1289,21 @@ def get_approval(db_path, approval_id):
         return dict(row) if row else None
 
 
-def list_approvals(db_path, status=None, limit=100):
+def list_approvals(db_path, status=None, limit=100, agent_ids=None):
     query = "SELECT * FROM approvals"
-    params = []
+    clauses, params = [], []
     if status:
-        query += " WHERE status = ?"
+        clauses.append("status = ?")
         params.append(status)
+    if agent_ids is not None:
+        ids = sorted(agent_ids)
+        if ids:
+            clauses.append(f"agent IN ({', '.join('?' for _ in ids)})")
+            params += ids
+        else:
+            clauses.append("1 = 0")
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
     query += " ORDER BY id DESC LIMIT ?"
     params.append(limit)
     with _connect(db_path) as conn:
@@ -1290,34 +1420,38 @@ def get_lead(db_path, lead_id):
         return dict(row) if row else None
 
 
-def list_leads(db_path, status=None, limit=100):
+def list_leads(db_path, status=None, limit=100, agent_ids=None):
+    query = "SELECT * FROM leads"
+    clauses, params = [], []
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    if agent_ids is not None:
+        fragment, fragment_params = _agent_filter(agent_ids)
+        clauses.append(fragment)
+        params += fragment_params
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
+    query += " ORDER BY score DESC, id DESC LIMIT ?"
+    params.append(limit)
     with _connect(db_path) as conn:
-        if status:
-            rows = conn.execute(
-                "SELECT * FROM leads WHERE status = ? ORDER BY score DESC, id DESC"
-                " LIMIT ?",
-                (status, limit),
-            )
-        else:
-            rows = conn.execute(
-                "SELECT * FROM leads ORDER BY score DESC, id DESC LIMIT ?", (limit,)
-            )
-        return _rows(rows)
+        return _rows(conn.execute(query, params))
 
 
-def update_lead_status(db_path, lead_id, status) -> bool:
+def update_lead_status(db_path, lead_id, status, agent_ids=None) -> bool:
     """Move a lead along new -> contacted -> yes/no. Unknown statuses and
-    missing leads change nothing and return False."""
+    missing leads change nothing and return False. With agent_ids, a
+    lead outside the caller's tenant scope is untouchable."""
     if status not in LEAD_STATUSES:
         return False
+    query = "UPDATE leads SET status = ?, updated_at = ? WHERE id = ?"
+    params = [status, _utc_now(), lead_id]
+    if agent_ids is not None:
+        fragment, fragment_params = _agent_filter(agent_ids)
+        query += f" AND {fragment}"
+        params += fragment_params
     with _connect(db_path) as conn:
-        return (
-            conn.execute(
-                "UPDATE leads SET status = ?, updated_at = ? WHERE id = ?",
-                (status, _utc_now(), lead_id),
-            ).rowcount
-            == 1
-        )
+        return conn.execute(query, params).rowcount == 1
 
 
 # Rate limiting (A10) -------------------------------------------------------
@@ -1379,6 +1513,49 @@ def count_rate_events(db_path, bucket_key, window_seconds, now=None) -> int:
             " WHERE bucket_key = ? AND created_at > ?",
             (bucket_key, cutoff),
         ).fetchone()[0]
+
+
+def rate_limit_hit_multi(db_path, buckets, now=None):
+    """Atomically check several (bucket_key, limit, window_seconds)
+    buckets and record the hit in all of them only if every bucket
+    allows it (design section 5.1: per-identity + per-tenant caps).
+    A blocked request is recorded nowhere, so it cannot extend any
+    lockout. Returns (allowed, retry_after_seconds)."""
+    moment = now or datetime.now(timezone.utc)
+    stamp = moment.isoformat(timespec="microseconds")
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        retry_after = 0
+        for bucket_key, limit, window_seconds in buckets:
+            cutoff = (moment - timedelta(seconds=window_seconds)).isoformat(
+                timespec="microseconds"
+            )
+            rows = conn.execute(
+                "SELECT created_at FROM rate_limit_events"
+                " WHERE bucket_key = ? AND created_at > ? ORDER BY created_at",
+                (bucket_key, cutoff),
+            ).fetchall()
+            if len(rows) >= limit:
+                oldest = datetime.fromisoformat(rows[0][0])
+                retry = int(
+                    (oldest + timedelta(seconds=window_seconds) - moment).total_seconds()
+                ) + 1
+                retry_after = max(retry_after, retry, 1)
+        if retry_after:
+            return False, retry_after
+        for bucket_key, _limit, window_seconds in buckets:
+            cutoff = (moment - timedelta(seconds=window_seconds)).isoformat(
+                timespec="microseconds"
+            )
+            conn.execute(
+                "INSERT INTO rate_limit_events (bucket_key, created_at) VALUES (?, ?)",
+                (bucket_key, stamp),
+            )
+            conn.execute(
+                "DELETE FROM rate_limit_events WHERE bucket_key = ? AND created_at <= ?",
+                (bucket_key, cutoff),
+            )
+        return True, 0
 
 
 # Tenants and agents (multi-tenancy, design sections 1-2) ------------------
@@ -1500,3 +1677,92 @@ def list_documents(db_path, agent_id):
                 (agent_id,),
             )
         )
+
+
+def get_tenant_by_id(db_path, tenant_id):
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM tenants WHERE id = ?", (tenant_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_agents_for_tenant(db_path, tenant_id):
+    with _connect(db_path) as conn:
+        return [
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM agents WHERE tenant_id = ? ORDER BY id",
+                (tenant_id,),
+            )
+        ]
+
+
+def add_membership(db_path, tenant_id, user_id, role="staff") -> None:
+    with _connect(db_path) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO memberships (tenant_id, user_id, role, created_at)"
+            " VALUES (?, ?, ?, ?)",
+            (tenant_id, user_id, role, _utc_now()),
+        )
+
+
+def membership_role(db_path, tenant_id, user_id):
+    """'owner'/'staff' when the user belongs to the tenant, else None."""
+    if tenant_id is None or user_id is None:
+        return None
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT role FROM memberships WHERE tenant_id = ? AND user_id = ?",
+            (tenant_id, user_id),
+        ).fetchone()
+        return row[0] if row else None
+
+
+def user_tenant_ids(db_path, user_id):
+    with _connect(db_path) as conn:
+        return [
+            row[0]
+            for row in conn.execute(
+                "SELECT tenant_id FROM memberships WHERE user_id = ? ORDER BY tenant_id",
+                (user_id,),
+            )
+        ]
+
+
+def migrate_seed_agent(db_path, slug, old_prompt_version, new_prompt_version, seed_config):
+    """Step-3 seed migration for tenants 1-3, idempotent: move the
+    prompt version to the template prompt only when the row still
+    carries the pre-template version (an owner-chosen version is never
+    overwritten), and merge seed config keys the row does not have yet
+    (facts, anonymous_chat) without touching keys it does."""
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT prompt_version, config_json FROM agents WHERE id = ?", (slug,)
+        ).fetchone()
+        if row is None:
+            return
+        config = json.loads(row[1])
+        merged = {**seed_config, **config}
+        # facts merge one level deep so a row with partial facts gains
+        # the seed defaults it lacks without losing its own values.
+        if isinstance(seed_config.get("facts"), dict) and isinstance(
+            config.get("facts"), dict
+        ):
+            merged["facts"] = {**seed_config["facts"], **config["facts"]}
+        prompt_version = (
+            new_prompt_version
+            if row[0] == old_prompt_version
+            else row[0]
+        )
+        if prompt_version != row[0] or merged != config:
+            conn.execute(
+                "UPDATE agents SET prompt_version = ?, config_json = ?, updated_at = ?"
+                " WHERE id = ?",
+                (
+                    prompt_version,
+                    _redact_text(json.dumps(merged, sort_keys=True)),
+                    _utc_now(),
+                    slug,
+                ),
+            )

@@ -89,9 +89,29 @@ def _backoff(routing, attempt, retry_after):
     )
 
 
+def _budget_state(db_path, routing, budget):
+    """(platform_spend, tenant_spend, over_budget) for the budget guard.
+
+    The platform cap is the legacy global guard (all-time spend vs
+    routing budget_cap_usd). A budget context adds the tenant cap
+    (design section 5.2): {"tenant_spend_usd", "tenant_cap_usd"} —
+    month-to-date tenant spend vs the tenant's monthly cap. Either cap
+    tripping routes to the free chain; a tenant over its cap never
+    degrades another tenant."""
+    spend = store.total_spend(db_path)
+    over = spend >= routing["budget_cap_usd"]
+    tenant_spend = None
+    if budget:
+        tenant_spend = budget.get("tenant_spend_usd")
+        cap = budget.get("tenant_cap_usd")
+        if tenant_spend is not None and cap is not None and tenant_spend >= cap:
+            over = True
+    return spend, tenant_spend, over
+
+
 def route(
     messages, tier, client_factory, db_path, tools=None, routing=None, chain=None,
-    temperature=None, state=None, sleep=time.sleep, clock=time.time,
+    temperature=None, state=None, sleep=time.sleep, clock=time.time, budget=None,
 ):  # fmt: skip
     """Call the first healthy model in the tier's chain.
 
@@ -101,8 +121,7 @@ def route(
     routing = routing or load_routing()
     state = COOLDOWNS if state is None else state
     names = list(chain or routing["chains"][tier])
-    spend = store.total_spend(db_path)
-    over_budget = spend >= routing["budget_cap_usd"]
+    spend, tenant_spend, over_budget = _budget_state(db_path, routing, budget)
     if over_budget:
         names = [name for name in names if routing["models"][name]["free"]]
     decision = {
@@ -110,6 +129,7 @@ def route(
         "chain": names,
         "over_budget": over_budget,
         "spend_usd": spend,
+        "tenant_spend_usd": tenant_spend,
         "skipped": [],
         "attempts": [],
         "fallback_used": False,
@@ -171,12 +191,13 @@ def route(
     raise RouterError("no model could answer", decision)
 
 
-def judge_client(drafted_by, client_factory, routing=None, db_path=None):
+def judge_client(drafted_by, client_factory, routing=None, db_path=None, budget=None):
     """Prefer a different provider from the one that drafted the action, so a
-    model never grades itself. Returns (client, model) or (None, None)."""
+    model never grades itself. Returns (client, model) or (None, None).
+    Judge calls draw from the same tenant budget as the turn."""
     routing = routing or load_routing()
     specs = [spec for spec in routing["models"].values() if spec["provider"] != "demo"]
-    if db_path and store.total_spend(db_path) >= routing["budget_cap_usd"]:
+    if db_path and _budget_state(db_path, routing, budget)[2]:
         specs = [spec for spec in specs if spec["free"]]
     for spec in sorted(specs, key=lambda s: s["provider"] == drafted_by):
         client = client_factory(spec["provider"])

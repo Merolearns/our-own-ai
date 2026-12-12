@@ -33,6 +33,8 @@ def open_ticket(args, ctx):
     subject and description is still filed: a partial request beats a
     dropped one, and staff can ask for the missing details on the call.
     """
+    facts = (ctx.get("config") or {}).get("facts") or {}
+    business = facts.get("business_name") or "Scoopy Doog"
     ticket_id = store.create_ticket(
         ctx["db_path"],
         ctx["user_id"],
@@ -40,6 +42,7 @@ def open_ticket(args, ctx):
         args["subject"],
         args["description"],
         args.get("priority", "normal"),
+        agent_id=ctx.get("agent", "scoopy"),
     )
     return {
         "status": "opened",
@@ -47,9 +50,9 @@ def open_ticket(args, ctx):
         "priority": args.get("priority", "normal"),
         "follow_up": "by phone",
         "message": (
-            "Request received. Scoopy Doog staff will call you back. "
-            "Office hours are Monday-Saturday, 7am-6pm; "
-            f"the office number is {OFFICE_PHONE}."
+            f"Request received. {business} staff will call you back. "
+            f"Office hours are {facts.get('hours') or 'Monday-Saturday, 7am-6pm'}; "
+            f"the office number is {facts.get('phone') or OFFICE_PHONE}."
         ),
     }
 
@@ -63,20 +66,23 @@ def check_service_area(args, ctx):
     coverage for a real address would send a technician to the wrong place
     or turn a real customer away.
     """
+    facts = (ctx.get("config") or {}).get("facts") or {}
     city = (args.get("city") or "").strip() or None
     zip_code = (args.get("zip_code") or "").strip() or None
     return {
-        "service_area": SERVICE_AREA,
+        "service_area": facts.get("service_area") or SERVICE_AREA,
         "city": city,
         "zip_code": zip_code,
         "city_confirmed": False,
         "note": (
             "The exact list of cities covered is not published, so I can't "
             "confirm a specific city or address here. For that, call the "
-            f"office at {OFFICE_PHONE} or email {OFFICE_EMAIL}."
+            f"office at {facts.get('phone') or OFFICE_PHONE} or email "
+            f"{facts.get('email') or OFFICE_EMAIL}."
         ),
         "free_quote": (
-            f"For an exact quote, use the Free Quote flow at {FREE_QUOTE_URL} "
+            "For an exact quote, use the Free Quote flow at "
+            f"{facts.get('quote_url') or FREE_QUOTE_URL} "
             "(enter your zip code and complete signup)."
         ),
     }

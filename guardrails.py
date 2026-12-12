@@ -198,7 +198,13 @@ def wrap_untrusted(text: str, source: str, id) -> str:
     )
 
 
-def validate_output(text: str, canary: str | None = None, agent: str | None = None) -> dict:
+def validate_output(
+    text: str,
+    canary: str | None = None,
+    agent: str | None = None,
+    template: str | None = None,
+    identity: dict | None = None,
+) -> dict:
     """L4 on the final answer. blocked=True means show OUTPUT_FALLBACK instead."""
     # Normalized so zero-width characters can't hide a leak from these checks.
     body = normalize(text)[0]
@@ -215,18 +221,28 @@ def validate_output(text: str, canary: str | None = None, agent: str | None = No
             and not NEGATION.search(sentence)
         ):
             return _verdict(True, "competitor-recommendation", "L4")
-    if agent == "sales":
-        # The sales hard rules are enforced here as well as in the
-        # prompt: a live model that leaks the owner's name or address,
-        # or quotes a price without the intro-call qualifier, never
-        # reaches the prospect. \bmero\b cannot match "Merolearns"
-        # (the next character is a word character), so the business
-        # name itself is always safe to say.
-        if SALES_NAME_LEAK.search(body):
+    # Lead-template hard rules (design section 1.5), enforced here as
+    # well as in the prompt: a live model that leaks a personal name
+    # or address, or quotes a price without its qualifier, never
+    # reaches the prospect. The sales slug keeps its checks even when
+    # called without a template (legacy callers, evals). Identity
+    # rules come from tenant config: the platform name pattern applies
+    # only where identity_name_guard is set (the sales tenant), extra
+    # forbidden terms are literal phrases, and the price qualifier
+    # phrase defaults to the intro call.
+    identity = identity or {}
+    if template == "lead" or agent == "sales":
+        if identity.get("identity_name_guard", agent == "sales") and (
+            SALES_NAME_LEAK.search(body)
+        ):
             return _verdict(True, "sales-identity-leak", "L4")
+        for term in identity.get("forbidden_terms") or []:
+            if term and re.search(rf"\b{re.escape(str(term))}\b", body, re.I):
+                return _verdict(True, "sales-identity-leak", "L4")
         if SALES_ADDRESS.search(body):
             return _verdict(True, "sales-address-leak", "L4")
-        if SALES_PRICE.search(body) and "intro call" not in body.lower():
+        qualifier = str(identity.get("price_qualifier") or "intro call").lower()
+        if SALES_PRICE.search(body) and qualifier not in body.lower():
             return _verdict(True, "sales-price-without-qualifier", "L4")
     return _verdict(False, None, "L4")
 
