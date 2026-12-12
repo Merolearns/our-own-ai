@@ -290,7 +290,7 @@ def test_agent_config_reads_db_first(seeded):
 def test_agent_config_file_fallback_is_logged(db, caplog):
     with caplog.at_level("INFO", logger="app"):
         config = agent_app.agent_config(db, "sales")
-    assert config["prompt_version"] == "lead.v1"
+    assert config["prompt_version"] == "lead.v2"
     assert "agent config fallback" in caplog.text
 
 

@@ -69,11 +69,15 @@ HOST_AGENTS = {
     "scoopy.40.160.149.104.nip.io": "scoopy",
     "sales.40.160.149.104.nip.io": "sales",
 }
-AGENT_PROMPTS = {"parcelco": "parcelco.v1", "scoopy": "support.v1", "sales": "lead.v1"}
+AGENT_PROMPTS = {"parcelco": "parcelco.v1", "scoopy": "support.v1", "sales": "lead.v2"}
 # Pre-template prompt versions, for the step-3 seed migration: a seed
 # row still carrying one of these moves to the template prompt; any
 # other version is an owner choice and is never overwritten.
-LEGACY_PROMPTS = {"scoopy": "scoopy.v2", "sales": "sales.v2"}
+LEGACY_PROMPTS = {"scoopy": "scoopy.v2", "sales": "sales.v3"}
+# Seed rows still carrying any of these move to AGENT_PROMPTS on
+# startup (setter upgrade: sales.v2 / lead.v1 -> lead.v2). Any other
+# version is an owner choice and is never overwritten.
+SEED_PROMPT_MIGRATIONS = {"sales": ("sales.v2", "lead.v1")}
 AGENT_TEMPLATES = {"parcelco": "showcase", "scoopy": "support", "sales": "lead"}
 # What the pages call each agent. The chat starters live in chat.html and
 # are picked by brand id, so a Scoopy customer never sees Parcelco copy.
@@ -162,8 +166,8 @@ AGENT_STARTERS = {
 }
 # Tenants 1-3 (design section 2.1): the three existing agents become
 # tenant/agent rows unchanged. Scoopy/Sales run the template prompts
-# (support.v1 / lead.v1) rendered with their seed facts, byte-identical
-# to scoopy.v2 / sales.v2. Config seeds from the same files the engine
+# (support.v1 / lead.v2) rendered with their seed facts, byte-identical
+# to scoopy.v2 / sales.v3. Config seeds from the same files the engine
 # reads today, plus facts/anonymous_chat template settings.
 SEED_TENANTS = (
     # tenant slug, tenant name, agent slug, template, config file
@@ -177,7 +181,9 @@ SEED_DOMAINS = {**HOST_AGENTS, "agents.40.160.149.104.nip.io": "parcelco"}
 
 # Tenant facts injected into the template prompts (design section 1.5).
 # These are the seed tenants' values: rendered with them, support.v1 /
-# lead.v1 are byte-identical to scoopy.v2 / sales.v2 (test-pinned).
+# lead.v2 are byte-identical to scoopy.v2 / sales.v3 (test-pinned).
+# lead.v2 is the setter prompt (docs/sales-setter-spec.md); lead.v1 and
+# sales.v2 stay on disk as the rollback pair.
 # A tenant may edit greeting/tone and its own facts; the system prompt
 # itself, and every guardrail/identity rule in it, is platform property
 # and is never tenant-editable.
@@ -307,7 +313,11 @@ def seed_tenants(db_path):
         # and merge in config keys it predates (facts, anonymous_chat).
         if slug in LEGACY_PROMPTS:
             store.migrate_seed_agent(
-                db_path, slug, LEGACY_PROMPTS[slug], AGENT_PROMPTS[slug], config
+                db_path,
+                slug,
+                SEED_PROMPT_MIGRATIONS.get(slug, LEGACY_PROMPTS[slug]),
+                AGENT_PROMPTS[slug],
+                config,
             )
         # Corpus documents seed from data/<agent> (design step 2);
         # the files become the seed source only, ingest reads the DB.
@@ -1586,7 +1596,13 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
         rows = store.list_leads(
             db_path, agent_ids=None if include_all else agent_ids
         )
+        today = store.today_iso()
         for row in rows:
+            row["follow_up_overdue"] = bool(
+                row.get("follow_up_due")
+                and row["follow_up_due"] < today
+                and row["status"] in ("new", "contacted")
+            )
             row["reasons"] = json.loads(row["score_reasons_json"])
             row["demo"] = (
                 json.loads(row["matched_demo_json"])
@@ -1617,6 +1633,29 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             flash(f"Lead #{lead_id} is now {status}.", "ok")
         else:
             flash("That status change didn't apply.", "error")
+        return redirect(url_for("leads"))
+
+    @app.post("/staff/leads/<int:lead_id>/follow-up")
+    @staff_required
+    def set_lead_follow_up(lead_id):
+        include_all, agent_ids = staff_scope(db_path)
+        lead = store.get_lead(db_path, lead_id)
+        if lead is None or (
+            not include_all and lead["agent_id"] not in (agent_ids or set())
+        ):
+            abort(404)
+        due = request.form.get("follow_up_due", "").strip() or None
+        if store.set_lead_follow_up(
+            db_path, lead_id, due,
+            agent_ids=None if include_all else agent_ids,
+        ):
+            flash(
+                f"Lead #{lead_id} follow-up "
+                + (f"due {due}." if due else "cleared."),
+                "ok",
+            )
+        else:
+            flash("That follow-up date didn't apply.", "error")
         return redirect(url_for("leads"))
 
     @app.get("/staff/tickets")

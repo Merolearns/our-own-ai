@@ -238,9 +238,16 @@ def score_lead(args, region_matched):
     if has_website is False:
         score += 20
         reasons.append("no current website — needs a site")
+        reasons.append("has_website: no")
     elif has_website is True:
         score += 10
         reasons.append("has a website — redesign candidate")
+        reasons.append("has_website: yes")
+    # Setter alignment (spec section 4): stored reason only, no score
+    # change. Q3 answer: yes / unclear / no.
+    decision_maker = args.get("decision_maker")
+    if decision_maker in ("yes", "unclear", "no"):
+        reasons.append(f"decision_maker: {decision_maker}")
     goal = _norm(args.get("goal"))
     if goal:
         score += 10
@@ -300,6 +307,14 @@ def capture_lead(args, ctx):
             "That phone number doesn't look complete, so I haven't saved "
             "it. Ask the prospect to check it."
         )
+    decision_maker = args.get("decision_maker")
+    if decision_maker is not None and decision_maker not in (
+        "yes", "unclear", "no"
+    ):
+        raise ToolError(
+            "decision_maker must be 'yes', 'unclear' or 'no'. Ask whether "
+            "the prospect decides on this or someone else is involved."
+        )
     fields = {
         key: args.get(key)
         for key in ("business_type", "city", "has_website", "goal", "timeline",
@@ -340,6 +355,7 @@ def capture_lead(args, ctx):
             "score_band": band,
             "score_reasons": reasons,
             "matched_demo": demo,
+            "decision_maker": decision_maker,
         },
     )
     missing = [
@@ -362,6 +378,9 @@ def capture_lead(args, ctx):
         "score": score,
         "score_band": band,
         "missing_fields": missing,
+        "business_type": fields["business_type"],
+        "city": fields["city"],
+        "has_contact": bool(fields["phone"] or fields["email"]),
         "demo_match": demo,
         "business_name": ((ctx.get("config") or {}).get("facts") or {}).get(
             "business_name"
@@ -413,6 +432,15 @@ TOOLS = {
                 "timeline": {
                     "type": "string",
                     "description": "When they want it, in their words.",
+                },
+                "decision_maker": {
+                    "type": "string",
+                    "enum": ["yes", "unclear", "no"],
+                    "description": (
+                        "Whether the prospect decides on this: 'yes' if "
+                        "they decide, 'no' if someone else is involved, "
+                        "'unclear' if it has not come up."
+                    ),
                 },
                 "contact_name": {
                     "type": "string",

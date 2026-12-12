@@ -54,7 +54,7 @@ def _make_tenant(db, slug, agent_slug, template="support", host=None, budget=5.0
 
 @pytest.mark.parametrize(
     "slug,template_version,legacy",
-    [("scoopy", "support.v1", "scoopy.v2"), ("sales", "lead.v1", "sales.v2")],
+    [("scoopy", "support.v1", "scoopy.v2"), ("sales", "lead.v2", "sales.v3")],
 )
 def test_template_prompt_byte_identical_for_seed_tenants(
     seeded, slug, template_version, legacy

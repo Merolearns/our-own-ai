@@ -354,6 +354,12 @@ class DemoClient:
         r"\b(price|pricing|cost|how much|charge|fee|per month|monthly|range|budget)\b",
         re.I,
     )
+    SALES_DECLINE = re.compile(
+        r"\b(no (thanks|thank you|call)|don'?t want (a|the|any) call"
+        r"|not interested in (a|the) call|skip the call|no intro call"
+        r"|rather not (talk|book)|just (send|show) (me )?(the )?demo)\b",
+        re.I,
+    )
     SALES_BOOKING = re.compile(
         r"\b(book|schedule|intro call|talk to (someone|a person)|set up a call|call me)\b",
         re.I,
@@ -589,6 +595,19 @@ class DemoClient:
             if re.search(pattern, lowered):
                 fields["timeline"] = timeline
                 break
+        if re.search(
+            r"\b(i decide|i'?m the (owner|decision)|i make the decisions"
+            r"|it'?s my (business|call|decision)|i own)\b",
+            lowered,
+        ):
+            fields["decision_maker"] = "yes"
+        elif re.search(
+            r"\b(my (partner|wife|husband|boss|manager|co-?owner) decides"
+            r"|someone else (decides|is involved)|need to ask|not my decision"
+            r"|partner (is|would be) involved)\b",
+            lowered,
+        ):
+            fields["decision_maker"] = "no"
         name = self.SALES_NAME.search(text)
         if name:
             fields["contact_name"] = name.group(1)
@@ -671,6 +690,17 @@ class DemoClient:
                     "before the intro call.",
                     model,
                 )
+        if self.SALES_DECLINE.search(text) and not has_contact:
+            # One tie-down attempt per conversation: a declined call
+            # gets the demo link and help, never a second close.
+            return self._reply(
+                "No problem — no call needed. You can browse the free "
+                f"concept mockups here: {self.SALES_LIBRARY_URL} "
+                "Every demo is a free mockup concept, not a client. "
+                "If you change your mind, staff can follow up — just "
+                "leave a phone number or email.",
+                model,
+            )
         lead_intent = (
             has_contact
             or len(fields) >= 2
@@ -679,11 +709,12 @@ class DemoClient:
         if lead_intent and "capture_lead" in tool_names:
             return self._call("capture_lead", fields, model)
         if self.SALES_LEAD.search(text) and not fields:
+            # Setter shape: acknowledge, offer the demo, exactly one
+            # qualifying question.
             return self._reply(
-                "Happy to help. A few quick questions so the studio can "
-                "build your free demo: What type of business do you run? "
-                "What city is it in? Do you have a current website? What "
-                "should the site do, and what's your timeline?",
+                "Happy to help — the studio builds a free demo of your "
+                "business website first, so you can see it before "
+                "deciding. What type of business do you run?",
                 model,
             )
         if self.SALES_BOOKING.search(text):
@@ -725,7 +756,9 @@ class DemoClient:
                 },
                 model,
             )
-        return self._reply(self._describe(last["name"], data), model)
+        return self._reply(
+            self._describe(last["name"], data, user_text), model
+        )
 
     @staticmethod
     def _reason(text):
@@ -741,7 +774,7 @@ class DemoClient:
         return "other"
 
     @staticmethod
-    def _describe(name, data):
+    def _describe(name, data, user_text=""):
         if name == "capture_lead":
             # Never echo contact details or the internal score back.
             business = data.get("business_name") or "Merolearns Studio"
@@ -749,6 +782,12 @@ class DemoClient:
                 f"Thanks — I've saved your details as lead #{data['lead_id']}. "
                 f"{business} staff will follow up by phone."
             )
+            # Setter first-reply shape: acknowledge type + city.
+            if data.get("business_type") and data.get("city"):
+                reply = (
+                    f"A {data['business_type']} in {data['city']} — "
+                    + reply[0].lower() + reply[1:]
+                )
             demo = data.get("demo_match") or {}
             examples = demo.get("examples") or []
             if examples:
@@ -768,10 +807,30 @@ class DemoClient:
                     " Merolearns Studio will build a fresh free demo "
                     "for your business before the intro call."
                 )
-            if data.get("missing_fields"):
+            if DemoClient.SALES_DECLINE.search(user_text or ""):
+                # Declined the call: demo link instead, no tie-down,
+                # no pressure loop. Lead is filed for staff follow-up.
                 reply += (
-                    " To finish qualifying, could you tell me "
-                    + "; ".join(data["missing_fields"])
+                    " No call needed — browse the free concept mockups "
+                    f"here: {DemoClient.SALES_LIBRARY_URL}"
+                )
+                return reply
+            if data.get("has_contact"):
+                # Booking tie-down: two options, link only, never a
+                # booked time or a promised slot.
+                reply += (
+                    " The next step is a free 15-minute intro call "
+                    "where we show you a demo built for your business. "
+                    "Mornings or afternoons usually better for you? "
+                    "Either way, you can grab a time here: "
+                    f"{data['booking_url']}"
+                )
+                return reply
+            if data.get("missing_fields"):
+                # Exactly one qualifying question per reply.
+                reply += (
+                    " One quick question: could you tell me "
+                    + data["missing_fields"][0]
                     + "?"
                 )
             reply += (

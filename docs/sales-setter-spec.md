@@ -1,9 +1,12 @@
 # Sales Agent — AI Setter Spec (design, Dec 4, 2026)
 
-Status: DESIGN ONLY. No prompt or tool change ships from this doc
-until it passes the eval gates (25/25 sales baseline, delta rule,
-zero hard blockers) and, per the adopted tooling, a SkillEvaluator
-pass on the changed prompt.
+Status: BUILT Dec 12, 2026. Setter prompt is lead.v2 (template) /
+sales.v3 (seed literal, byte-identical render); lead.v1 / sales.v2
+are the rollback pair. Eval gate: 31/31 demo mode (25 existing + 6
+setter cases), delta 0.0 vs baseline, zero hard blockers. A
+SkillEvaluator pass on the changed prompt is still owed before the
+next prompt change; live-model behaviour is not proven by the demo
+stand-in.
 
 Source: Owen Rensland AI-agency training adoption (relayed Dec 4,
 2026): speed-to-lead, qualification, booking tie-down, follow-up

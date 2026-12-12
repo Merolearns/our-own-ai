@@ -42,7 +42,7 @@ TEMPLATES = {
         "anonymous_chat": False,
     },
     "lead": {
-        "prompt_version": "lead.v1",
+        "prompt_version": "lead.v2",
         "label": "Lead agent",
         "price": "$149/month",
         "blurb": (

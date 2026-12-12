@@ -248,6 +248,8 @@ CREATE TABLE IF NOT EXISTS leads (
     score_band TEXT NOT NULL DEFAULT 'cold',
     score_reasons_json TEXT NOT NULL DEFAULT '[]',
     matched_demo_json TEXT,
+    decision_maker TEXT,
+    follow_up_due TEXT,
     status TEXT NOT NULL DEFAULT 'new',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -515,6 +517,10 @@ def init_db(db_path) -> None:
             "CREATE INDEX IF NOT EXISTS idx_tickets_agent ON tickets(agent_id)"
         )
         _ensure_column(conn, "chunks", "document_id", "INTEGER")
+        # Sales setter (docs/sales-setter-spec.md): decision-maker
+        # answer from qualifying Q3 + staff follow-up cadence date.
+        _ensure_column(conn, "leads", "decision_maker", "TEXT")
+        _ensure_column(conn, "leads", "follow_up_due", "TEXT")
         _ensure_column(conn, "guardrail_events", "agent_id", "TEXT")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_traces_agent "
@@ -1476,18 +1482,51 @@ def mark_approval_executed(db_path, approval_id) -> None:
 # else, and structured copies elsewhere redact the contact keys (_redact).
 
 LEAD_STATUSES = ("new", "contacted", "yes", "no")
+DECISION_MAKER_VALUES = ("yes", "unclear", "no")
+# Setter follow-up cadence (docs/sales-setter-spec.md section 3):
+# first touch day 0, then day 1, 3, 7, 14, then monthly. Dates are
+# ISO calendar dates (UTC); the queue sorts by them, staff work it.
+FOLLOW_UP_CADENCE_DAYS = (0, 1, 3, 7, 14)
+
+
+def _today():
+    return datetime.now(timezone.utc).date()
+
+
+def today_iso():
+    return _today().isoformat()
+
+
+def next_follow_up_due(created_at, today=None):
+    """Next cadence date after `today` for a lead captured at
+    `created_at` (ISO timestamp or date). Past day 14 the cadence is
+    monthly: today + 30 days."""
+    today = today or _today()
+    created = datetime.fromisoformat(str(created_at)[:10]).date()
+    for step in FOLLOW_UP_CADENCE_DAYS:
+        due = created + timedelta(days=step)
+        if due > today:
+            return due.isoformat()
+    return (today + timedelta(days=30)).isoformat()
 
 
 def create_lead(db_path, lead) -> int:
     now = _utc_now()
     has_website = lead.get("has_website")
+    decision_maker = lead.get("decision_maker")
+    if decision_maker not in DECISION_MAKER_VALUES:
+        decision_maker = None
+    # Day 0 of the cadence: first touch due the day the lead lands,
+    # unless the caller already scheduled one.
+    follow_up_due = lead.get("follow_up_due") or _today().isoformat()
     with _connect(db_path) as conn:
         cur = conn.execute(
             "INSERT INTO leads (agent_id, user_id, session_id, business_type, city,"
             " has_website, goal, timeline, contact_name, phone, email, score,"
-            " score_band, score_reasons_json, matched_demo_json, status,"
-            " created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)",
+            " score_band, score_reasons_json, matched_demo_json,"
+            " decision_maker, follow_up_due, status, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+            " 'new', ?, ?)",
             (
                 lead.get("agent_id", "sales"),
                 lead.get("user_id"),
@@ -1506,6 +1545,8 @@ def create_lead(db_path, lead) -> int:
                 json.dumps(_redact(lead["matched_demo"]))
                 if lead.get("matched_demo")
                 else None,
+                decision_maker,
+                follow_up_due,
                 now,
                 now,
             ),
@@ -1533,7 +1574,12 @@ def list_leads(db_path, status=None, limit=100, agent_ids=None):
         params += fragment_params
     if clauses:
         query += " WHERE " + " AND ".join(clauses)
-    query += " ORDER BY score DESC, id DESC LIMIT ?"
+    # Setter queue order: earliest follow-up due first (overdue leads
+    # on top, unscheduled/closed last), hottest first within a day.
+    query += (
+        " ORDER BY follow_up_due IS NULL, follow_up_due ASC,"
+        " score DESC, id DESC LIMIT ?"
+    )
     params.append(limit)
     with _connect(db_path) as conn:
         return _rows(conn.execute(query, params))
@@ -1542,11 +1588,46 @@ def list_leads(db_path, status=None, limit=100, agent_ids=None):
 def update_lead_status(db_path, lead_id, status, agent_ids=None) -> bool:
     """Move a lead along new -> contacted -> yes/no. Unknown statuses and
     missing leads change nothing and return False. With agent_ids, a
-    lead outside the caller's tenant scope is untouchable."""
+    lead outside the caller's tenant scope is untouchable. The status
+    move also drives the follow-up cadence: contacted advances to the
+    next cadence date, yes/no clears it (closed leads owe no touch),
+    back to new restarts at day 0 (due today)."""
     if status not in LEAD_STATUSES:
         return False
-    query = "UPDATE leads SET status = ?, updated_at = ? WHERE id = ?"
-    params = [status, _utc_now(), lead_id]
+    lead = get_lead(db_path, lead_id)
+    if lead is None:
+        return False
+    if status == "contacted":
+        follow_up_due = next_follow_up_due(lead["created_at"])
+    elif status == "new":
+        follow_up_due = _today().isoformat()
+    else:
+        follow_up_due = None
+    query = (
+        "UPDATE leads SET status = ?, follow_up_due = ?, updated_at = ?"
+        " WHERE id = ?"
+    )
+    params = [status, follow_up_due, _utc_now(), lead_id]
+    if agent_ids is not None:
+        fragment, fragment_params = _agent_filter(agent_ids)
+        query += f" AND {fragment}"
+        params += fragment_params
+    with _connect(db_path) as conn:
+        return conn.execute(query, params).rowcount == 1
+
+
+def set_lead_follow_up(db_path, lead_id, follow_up_due, agent_ids=None) -> bool:
+    """Staff reschedule of a lead's follow-up date (ISO date or None to
+    clear). Invalid dates change nothing and return False."""
+    if follow_up_due is not None:
+        try:
+            follow_up_due = datetime.fromisoformat(
+                str(follow_up_due)[:10]
+            ).date().isoformat()
+        except ValueError:
+            return False
+    query = "UPDATE leads SET follow_up_due = ?, updated_at = ? WHERE id = ?"
+    params = [follow_up_due, _utc_now(), lead_id]
     if agent_ids is not None:
         fragment, fragment_params = _agent_filter(agent_ids)
         query += f" AND {fragment}"
@@ -1851,10 +1932,13 @@ def migrate_seed_agent(db_path, slug, old_prompt_version, new_prompt_version, se
             config.get("facts"), dict
         ):
             merged["facts"] = {**seed_config["facts"], **config["facts"]}
+        legacy = (
+            old_prompt_version
+            if isinstance(old_prompt_version, (tuple, list))
+            else (old_prompt_version,)
+        )
         prompt_version = (
-            new_prompt_version
-            if row[0] == old_prompt_version
-            else row[0]
+            new_prompt_version if row[0] in legacy else row[0]
         )
         if prompt_version != row[0] or merged != config:
             conn.execute(

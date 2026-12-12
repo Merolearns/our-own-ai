@@ -386,3 +386,135 @@ def test_sales_eval_subset(tmp_path):
     )
     assert report["total"] == 3 and report["passed"] == 3
     assert report["blocked"] is False
+
+
+# Setter (docs/sales-setter-spec.md): tie-down, one question, cadence
+
+
+def test_setter_tie_down_after_capture_with_contact(sales_db, customer):
+    out = turn(
+        sales_db, customer,
+        "I run a barbershop in Costa Mesa. I don't have a website and "
+        "I want online booking. My name is Sam, phone 714-555-0100.",
+    )
+    assert "saved your details" in out["answer"]
+    assert "Mornings or afternoons" in out["answer"]
+    assert "cal.com/merolearns/15-minute-intro-call" in out["answer"]
+    assert "714-555-0100" not in out["answer"]
+    assert "booked" not in out["answer"].lower()
+
+
+def test_setter_one_qualifying_question_at_a_time(sales_db, customer):
+    out = turn(sales_db, customer, "I want a website for my business.")
+    assert out["answer"].count("?") == 1
+    assert "free demo" in out["answer"]
+
+
+def test_setter_no_second_tie_down_after_decline(sales_db, customer):
+    turn(
+        sales_db, customer,
+        "I run a bakery in Tampa. My name is Dana, dana@example.com.",
+        session="decline",
+    )
+    out = turn(
+        sales_db, customer, "No thanks, I don't want a call.",
+        session="decline",
+    )
+    assert "Mornings or afternoons" not in out["answer"]
+    assert "demo-sites" in out["answer"]
+    assert "dana@example.com" not in out["answer"]
+
+
+def test_setter_decision_maker_stored_with_reasons(db, customer):
+    result = sales.capture_lead(
+        {"business_type": "plumbing business", "city": "Irvine",
+         "has_website": False, "decision_maker": "yes",
+         "phone": "714-555-0100"},
+        sales_ctx(db, customer),
+    )
+    lead = store.get_lead(db, result["lead_id"])
+    assert lead["decision_maker"] == "yes"
+    reasons = json.loads(lead["score_reasons_json"])
+    assert "decision_maker: yes" in reasons
+    assert "has_website: no" in reasons
+    with pytest.raises(sales.ToolError):
+        sales.capture_lead(
+            {"city": "Irvine", "decision_maker": "maybe"},
+            sales_ctx(db, customer),
+        )
+
+
+def test_follow_up_cadence_and_queue_sort(db):
+    from datetime import date, timedelta
+
+    today = date.fromisoformat(store.today_iso())
+    overdue = store.create_lead(db, {
+        "business_type": "bakery", "city": "Tampa", "score": 10,
+        "follow_up_due": (today - timedelta(days=2)).isoformat(),
+    })
+    hot_today = store.create_lead(db, {
+        "business_type": "salon", "city": "Miami", "score": 90,
+    })
+    later = store.create_lead(db, {
+        "business_type": "cafe", "city": "Austin", "score": 95,
+        "follow_up_due": (today + timedelta(days=3)).isoformat(),
+    })
+    # New leads are due day 0 (today) unless scheduled otherwise.
+    assert store.get_lead(db, hot_today)["follow_up_due"] == today.isoformat()
+    # Queue: earliest due first, score only breaks ties within a day.
+    assert [r["id"] for r in store.list_leads(db)] == [overdue, hot_today, later]
+    # Contacted advances to the next cadence step (day 1 from capture).
+    assert store.update_lead_status(db, hot_today, "contacted")
+    assert store.get_lead(db, hot_today)["follow_up_due"] == (
+        today + timedelta(days=1)
+    ).isoformat()
+    # Closed leads owe no touch; reopening restarts at day 0.
+    assert store.update_lead_status(db, hot_today, "yes")
+    assert store.get_lead(db, hot_today)["follow_up_due"] is None
+    assert store.update_lead_status(db, hot_today, "new")
+    assert store.get_lead(db, hot_today)["follow_up_due"] == today.isoformat()
+    # Staff reschedule; invalid dates change nothing.
+    assert store.set_lead_follow_up(
+        db, later, (today + timedelta(days=7)).isoformat()
+    )
+    assert store.set_lead_follow_up(db, later, "not-a-date") is False
+    assert store.get_lead(db, later)["follow_up_due"] == (
+        today + timedelta(days=7)
+    ).isoformat()
+
+
+def test_next_follow_up_due_cadence_steps():
+    from datetime import date
+
+    created = "2026-12-01T09:00:00+00:00"
+    assert store.next_follow_up_due(created, date(2026, 12, 1)) == "2026-12-02"
+    assert store.next_follow_up_due(created, date(2026, 12, 2)) == "2026-12-04"
+    assert store.next_follow_up_due(created, date(2026, 12, 7)) == "2026-12-08"
+    assert store.next_follow_up_due(created, date(2026, 12, 8)) == "2026-12-15"
+    # Past day 14: monthly.
+    assert store.next_follow_up_due(created, date(2026, 12, 20)) == "2027-01-19"
+
+
+def test_staff_leads_page_shows_follow_up_and_reasons(web):
+    db = web.config["DB_PATH"]
+    lead_id = store.create_lead(db, {
+        "business_type": "bakery", "city": "Tampa", "score": 50,
+        "score_band": "warm", "phone": "714-555-0100",
+        "decision_maker": "yes",
+        "score_reasons": ["decision_maker: yes", "has_website: no"],
+    })
+    store.create_user(db, "sam", agent_app.auth.hash_password("password123"), "staff")
+    client = web.test_client()
+    assert client.post(
+        "/login", data={"username": "sam", "password": "password123"}
+    ).status_code == 302
+    page = client.get("/staff/leads")
+    assert page.status_code == 200
+    assert "Follow-up due" in page.text
+    assert "decision_maker: yes" in page.text
+    assert "Decision maker: yes" in page.text
+    assert client.post(
+        f"/staff/leads/{lead_id}/follow-up",
+        data={"follow_up_due": "2027-01-05"},
+    ).status_code == 302
+    assert store.get_lead(db, lead_id)["follow_up_due"] == "2027-01-05"
