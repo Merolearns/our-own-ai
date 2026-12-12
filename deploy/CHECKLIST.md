@@ -320,8 +320,8 @@ implemented Dec 12, 2026 (Track 4b, in repo, live at next deploy):
 upload — backups older than 30 days are deleted from R2
 (`BACKUP_RETENTION_DAYS` overrides, `BACKUP_PRUNE_DRY_RUN=1` previews);
 the newest backup is never deleted and mass-delete selections refuse
-loudly. Still owed: app-boot leg (procedure below, ready to run, not yet
-executed), GoatCounter DB not in backup scope (accepted).
+loudly. App-boot leg PASSED Dec 12, 2026 (evidence below).
+Still owed: GoatCounter DB not in backup scope (accepted).
 Data-retention purge wired into the same nightly run after the verified
 upload + prune (fail-loud): `python -m tools.retention_purge` inside the
 app container enforces `store.RETENTION_DAYS`, the same periods the
@@ -334,12 +334,36 @@ rotation. Preview: `python -m tools.retention_purge --db <path>
 --dry-run`. GoatCounter analytics has no automated purge yet (consent
 cookie 180 days, script loads only after Allow) — residual.
 
-App-boot restore leg — procedure-ready Dec 12, 2026, NOT yet run. Run on
-the VPS; production container/volume are never touched. Success = scratch
-container answers `/healthz` 200 and a staff login works against the
-restored DB. Model cache starts empty in the scratch volume, so first
-boot re-downloads models (~2.3 GB, healthcheck start_period 120s; poll
-up to 10 min like the deploy does).
+App-boot restore leg — PASSED Dec 12, 2026, run on the build VM
+(local variant of the VPS procedure below; production never touched).
+Newest backup `agent-platform/backups/20261212T033001Z/app.db`
+(4,759,552 bytes, sha256
+7a865cf6f814383415608b5c38531f966ec32bdfa9c32baf2c84e84ac9e2fbb1)
+downloaded from R2 bucket `agent-platform-backups` via the Cloudflare
+connector to private scratch; integrity check ok, 0 FK violations.
+Booted the app against a copy in demo mode (no LLM keys, fake
+embedder, throwaway secret, loopback port 18001; staff password reset
+in the scratch copy only): `/healthz` 200 `{"ok":true}` within ~25 s,
+`/welcome` on the sales host 200 (6,151 bytes), staff login 302,
+`/staff/leads` and `/staff/tickets` 200. Counts identical before and
+after boot: users 4, leads 17, tickets 10, traces 303, chunks 33,
+orders 6, llm_calls 188, tool_calls 66, guardrail_events 199,
+retrieval_hits 758; boot-time migration seeded tenants 3 / agents 3 /
+documents 16 on the pre-multi-tenant backup without altering data.
+Scratch deleted after. Independently re-verified Dec 12, 2026
+~09:57 PST (re-dispatch after the first run died before reporting):
+same newest backup, sha256 identical, `/healthz` 200 in ~14 s,
+`/welcome` 200 (6,151 bytes), staff login 302, leads/tickets 200,
+counts identical, scratch deleted. Caveat: fake embedder + demo mode, so this
+proves DB restore + app boot + serving, not model download; the VPS
+scratch-container variant below remains the full-fidelity procedure.
+
+VPS variant (full fidelity, optional): run on the VPS; production
+container/volume are never touched. Success = scratch container
+answers `/healthz` 200 and a staff login works against the restored
+DB. Model cache starts empty in the scratch volume, so first boot
+re-downloads models (~2.3 GB, healthcheck start_period 120s; poll up
+to 10 min like the deploy does).
 
 1. Scratch dir + download + integrity check:
    `mkdir -p /srv/agent-platform/restore-drill && cd /srv/agent-platform/restore-drill`

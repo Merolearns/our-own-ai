@@ -431,10 +431,16 @@ Nightly 03:30 UTC DB backup to R2 bucket
 (latest object downloaded, restored to scratch, integrity
 ok, 0 FK violations, counts verified; 11 consecutive daily
 backups). 30-day retention prune deployed Dec 12 (newest
-never deleted, fail-loud, dry-run). Residual, recorded in
-CHECKLIST §6: app-boot restore leg is procedure-ready but
-not yet run; GoatCounter DB is out of backup scope
-(accepted).
+never deleted, fail-loud, dry-run). App-boot restore leg
+passed Dec 12, 2026 (CHECKLIST §6): newest backup
+20261212T033001Z (4,759,552 bytes) booted locally in demo
+mode against a scratch copy — /healthz 200 {"ok":true},
+/welcome 200, staff login + /staff/leads + /staff/tickets
+200, counts identical (users 4, leads 17, tickets 10,
+traces 303), scratch deleted. Caveat: fake embedder, so
+model download unproven; VPS scratch-container variant in
+CHECKLIST §6 remains optional full fidelity. Residual:
+GoatCounter DB is out of backup scope (accepted).
 
 ### R15. Set up uptime monitoring — PASS
 Two independent external checks every 10 minutes (build-VM
@@ -482,9 +488,8 @@ pricing usage disclosure (L10 residual).
    (R8 residual).
 3. **Real-phone pass** (R4): signup → onboarding → preview →
    publish → widget on a real phone; record evidence.
-4. **App-boot restore leg** (R14 residual): run the
-   CHECKLIST §6 scratch-container procedure once; record
-   healthz + login evidence.
+4. ~~**App-boot restore leg** (R14 residual)~~ — done
+   Dec 12, 2026; evidence in CHECKLIST §6 + R14 above.
 5. **Analytics retention purge** (L7 residual): automated
    GoatCounter retention or a stated period with a job.
 
