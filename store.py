@@ -385,6 +385,56 @@ CREATE TABLE IF NOT EXISTS billing_events (
     received_at TEXT NOT NULL,
     processed_at TEXT
 );
+
+-- Transactional mail (docs/mail-design.md). Additive and inert:
+-- nothing sends unless MAIL_ENABLED=1 with a provider key, and the
+-- reset/verify routes 404 while the flag is off. Tokens are stored
+-- only as SHA-256 hashes; the raw token exists in the emailed link
+-- and nowhere at rest (outbox bodies for token mail are redacted).
+CREATE TABLE IF NOT EXISTS mail_tokens (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    purpose TEXT NOT NULL,
+    token_hash TEXT UNIQUE NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mail_tokens_user
+    ON mail_tokens(user_id, purpose, created_at);
+
+-- Fire-and-record outbox: one row per message we tried (or queued)
+-- to send, for audit and retry. status: queued/sent/failed/
+-- suppressed/expired. body_text for token-bearing mail is stored
+-- redacted, so those rows can never be re-sent; the user simply
+-- requests a fresh link.
+CREATE TABLE IF NOT EXISTS mail_outbox (
+    id INTEGER PRIMARY KEY,
+    to_email TEXT NOT NULL,
+    template TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body_text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    provider_id TEXT,
+    error TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    tenant_id INTEGER,
+    user_id INTEGER,
+    created_at TEXT NOT NULL,
+    sent_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mail_outbox_status
+    ON mail_outbox(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_mail_outbox_tenant
+    ON mail_outbox(tenant_id, created_at);
+
+-- Hard bounces and complaints land here (provider webhook, later);
+-- enqueue checks this list before anything is queued to send.
+CREATE TABLE IF NOT EXISTS mail_suppressions (
+    email TEXT PRIMARY KEY,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 # Published retention periods (privacy policy section 1.7). The nightly
@@ -520,6 +570,21 @@ def _rows(cursor):
     return [dict(row) for row in cursor.fetchall()]
 
 
+def _notify_mail(db_path, kind, row_id) -> None:
+    """Lead/ticket notification hook (docs/mail-design.md flow 4).
+    Enqueue-only while mail is disabled; never raises into the
+    capture path — a mail failure must not lose a lead or ticket."""
+    try:
+        import mailer
+
+        if kind == "lead":
+            mailer.notify_new_lead(db_path, row_id)
+        else:
+            mailer.notify_new_ticket(db_path, row_id)
+    except Exception:
+        pass
+
+
 def _ensure_column(conn, table, column, ddl) -> None:
     columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
     if column not in columns:
@@ -571,6 +636,17 @@ def init_db(db_path) -> None:
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_tenants_stripe_customer "
             "ON tenants(stripe_customer_id) "
             "WHERE stripe_customer_id IS NOT NULL"
+        )
+        # Mail (docs/mail-design.md): verified-email stamp, session
+        # version (password reset bumps it to kill other cookie
+        # sessions), and the notification opt-out. Additive; NULL/0/1
+        # defaults keep every existing account behaving as today.
+        _ensure_column(conn, "users", "email_verified_at", "TEXT")
+        _ensure_column(
+            conn, "users", "session_version", "INTEGER NOT NULL DEFAULT 0"
+        )
+        _ensure_column(
+            conn, "users", "notify_email", "INTEGER NOT NULL DEFAULT 1"
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_traces_agent "
@@ -652,6 +728,40 @@ def get_user_by_id(db_path, user_id):
     with _connect(db_path) as conn:
         row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
         return dict(row) if row else None
+
+
+def get_user_by_email(db_path, email):
+    """Case-insensitive account lookup for mail flows. Anonymous
+    identities have no email and never match."""
+    if not email:
+        return None
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE email IS NOT NULL"
+            " AND lower(email) = lower(?) AND role != 'anonymous'",
+            (email.strip(),),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def set_password_hash(db_path, user_id, password_hash) -> None:
+    """Password change/reset: also bumps session_version so other
+    cookie sessions die on their next request (enforced only while
+    mail is enabled; see app.py)."""
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE users SET password_hash = ?,"
+            " session_version = session_version + 1 WHERE id = ?",
+            (password_hash, user_id),
+        )
+
+
+def mark_email_verified(db_path, user_id) -> None:
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE users SET email_verified_at = ? WHERE id = ?",
+            (_utc_now(), user_id),
+        )
 
 
 def count_users(db_path) -> int:
@@ -1294,7 +1404,9 @@ def create_ticket(
                 _redact_text(description), priority, now, now, agent_id,
             ),
         )
-        return cur.lastrowid
+        ticket_id = cur.lastrowid
+    _notify_mail(db_path, "ticket", ticket_id)
+    return ticket_id
 
 
 def list_tickets(db_path, user_id, agent_id=None):
@@ -1601,7 +1713,9 @@ def create_lead(db_path, lead) -> int:
                 now,
             ),
         )
-        return cur.lastrowid
+        lead_id = cur.lastrowid
+    _notify_mail(db_path, "lead", lead_id)
+    return lead_id
 
 
 def get_lead(db_path, lead_id):
@@ -2145,6 +2259,151 @@ def list_billing_overview(db_path, tenant_ids=None):
     return tenants
 
 
+# Mail (docs/mail-design.md) ------------------------------------------------
+# Rows only; sending logic lives in mailer.py. Token hashes, never raw
+# tokens. Outbox bodies for token mail arrive already redacted.
+
+
+def create_mail_token(db_path, user_id, purpose, token_hash, expires_at) -> int:
+    """Store a token hash, invalidating any still-live token for the
+    same user + purpose (a fresh link kills the previous one)."""
+    now = _utc_now()
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE mail_tokens SET used_at = ? WHERE user_id = ?"
+            " AND purpose = ? AND used_at IS NULL",
+            (now, user_id, purpose),
+        )
+        cur = conn.execute(
+            "INSERT INTO mail_tokens (user_id, purpose, token_hash,"
+            " expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+            (user_id, purpose, token_hash, expires_at, now),
+        )
+        return cur.lastrowid
+
+
+def get_mail_token(db_path, token_hash, purpose):
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM mail_tokens WHERE token_hash = ? AND purpose = ?",
+            (token_hash, purpose),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def consume_mail_token(db_path, token_hash, purpose, now=None):
+    """Atomically burn a live token; returns its user_id exactly once.
+    Expired, used, unknown, or wrong-purpose tokens return None."""
+    now = now or _utc_now()
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT id, user_id FROM mail_tokens WHERE token_hash = ?"
+            " AND purpose = ? AND used_at IS NULL AND expires_at > ?",
+            (token_hash, purpose, now),
+        ).fetchone()
+        if row is None:
+            conn.execute("ROLLBACK")
+            return None
+        conn.execute(
+            "UPDATE mail_tokens SET used_at = ? WHERE id = ?", (now, row[0])
+        )
+        conn.execute("COMMIT")
+        return row[1]
+
+
+def invalidate_mail_tokens(db_path, user_id) -> None:
+    """Password change kills every outstanding token for the account."""
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE mail_tokens SET used_at = ? WHERE user_id = ?"
+            " AND used_at IS NULL",
+            (_utc_now(), user_id),
+        )
+
+
+def suppress_email(db_path, email, reason) -> None:
+    with _connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO mail_suppressions (email, reason, created_at)"
+            " VALUES (?, ?, ?) ON CONFLICT(email) DO UPDATE SET"
+            " reason = excluded.reason",
+            (email.strip().lower(), reason, _utc_now()),
+        )
+
+
+def email_suppressed(db_path, email) -> bool:
+    with _connect(db_path) as conn:
+        return conn.execute(
+            "SELECT 1 FROM mail_suppressions WHERE email = ?",
+            (email.strip().lower(),),
+        ).fetchone() is not None
+
+
+def enqueue_mail(db_path, to_email, template, subject, body_text,
+                 tenant_id=None, user_id=None, status="queued") -> int:
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO mail_outbox (to_email, template, subject,"
+            " body_text, status, tenant_id, user_id, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (to_email, template, subject, body_text, status,
+             tenant_id, user_id, _utc_now()),
+        )
+        return cur.lastrowid
+
+
+def update_mail_outbox(db_path, outbox_id, status, provider_id=None,
+                       error=None) -> None:
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE mail_outbox SET status = ?, provider_id = ?,"
+            " error = ?, attempts = attempts + 1,"
+            " sent_at = CASE WHEN ? = 'sent' THEN ? ELSE sent_at END"
+            " WHERE id = ?",
+            (status, provider_id, error, status, _utc_now(), outbox_id),
+        )
+
+
+def list_mail_outbox(db_path, status=None, limit=100):
+    query = "SELECT * FROM mail_outbox"
+    params = []
+    if status:
+        query += " WHERE status = ?"
+        params.append(status)
+    query += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+    with _connect(db_path) as conn:
+        return _rows(conn.execute(query, params))
+
+
+def count_recent_tenant_mail(db_path, tenant_id, since_iso) -> int:
+    """Notification cap accounting: rows queued for this tenant in
+    the window, whatever their eventual status."""
+    with _connect(db_path) as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM mail_outbox WHERE tenant_id = ?"
+            " AND created_at >= ?",
+            (tenant_id, since_iso),
+        ).fetchone()[0]
+
+
+def tenant_notification_recipients(db_path, tenant_id):
+    """Members who may receive lead/ticket notifications: verified
+    email on file and not opted out. Suppression is checked again at
+    enqueue time."""
+    with _connect(db_path) as conn:
+        return _rows(conn.execute(
+            "SELECT users.id AS user_id, users.email, memberships.role"
+            " FROM memberships JOIN users ON users.id = memberships.user_id"
+            " WHERE memberships.tenant_id = ? AND users.email IS NOT NULL"
+            " AND users.email_verified_at IS NOT NULL"
+            " AND users.notify_email = 1"
+            " ORDER BY memberships.role = 'owner' DESC, users.id",
+            (tenant_id,),
+        ))
+
+
 def migrate_seed_agent(db_path, slug, old_prompt_version, new_prompt_version, seed_config):
     """Step-3 seed migration for tenants 1-3, idempotent: move the
     prompt version to the template prompt only when the row still
@@ -2462,6 +2721,15 @@ def export_tenant_data(db_path, tenant_id, requesting_user_id=None):
                 " ORDER BY id",
                 (tenant_id,),
             ),
+            # Notification mail audit for this workspace, without
+            # bodies (token mail is redacted at rest anyway).
+            "mail_outbox": _export_rows(
+                conn,
+                "SELECT id, to_email, template, subject, status,"
+                " created_at, sent_at FROM mail_outbox"
+                " WHERE tenant_id = ? ORDER BY id",
+                (tenant_id,),
+            ),
             "orders": _export_rows(
                 conn,
                 "SELECT o.* FROM orders o JOIN users u ON u.id = o.user_id"
@@ -2717,6 +2985,16 @@ def delete_tenant_data(db_path, tenant_id, account_user_id=None):
                     deletable_home_users,
                 )
                 delete(
+                    "mail_tokens_home_users",
+                    f"DELETE FROM mail_tokens WHERE user_id IN ({marks})",
+                    deletable_home_users,
+                )
+                delete(
+                    "mail_outbox_home_users",
+                    f"DELETE FROM mail_outbox WHERE user_id IN ({marks})",
+                    deletable_home_users,
+                )
+                delete(
                     "home_users",
                     f"DELETE FROM users WHERE id IN ({marks})",
                     deletable_home_users,
@@ -2734,6 +3012,11 @@ def delete_tenant_data(db_path, tenant_id, account_user_id=None):
             delete(
                 "billing_events",
                 "DELETE FROM billing_events WHERE tenant_id = ?",
+                (tenant_id,),
+            )
+            delete(
+                "mail_outbox",
+                "DELETE FROM mail_outbox WHERE tenant_id = ?",
                 (tenant_id,),
             )
             delete(
@@ -2760,6 +3043,16 @@ def delete_tenant_data(db_path, tenant_id, account_user_id=None):
                     delete(
                         "consent_records",
                         "DELETE FROM consent_records WHERE user_id = ?",
+                        (account_user_id,),
+                    )
+                    delete(
+                        "mail_tokens",
+                        "DELETE FROM mail_tokens WHERE user_id = ?",
+                        (account_user_id,),
+                    )
+                    delete(
+                        "mail_outbox_account",
+                        "DELETE FROM mail_outbox WHERE user_id = ?",
                         (account_user_id,),
                     )
                     delete(
@@ -2872,6 +3165,20 @@ def purge_expired(db_path, now=None, dry_run=False):
                 "SELECT COUNT(*) FROM usage_monthly WHERE month < ?",
                 "DELETE FROM usage_monthly WHERE month < ?",
                 (month_cutoff,),
+            )
+            # Mail: tokens are worthless once expired/used; outbox is
+            # an audit trail with recipient addresses, kept 90 days.
+            apply(
+                "mail_tokens",
+                "SELECT COUNT(*) FROM mail_tokens WHERE expires_at < ?",
+                "DELETE FROM mail_tokens WHERE expires_at < ?",
+                (cutoff(7),),
+            )
+            apply(
+                "mail_outbox",
+                "SELECT COUNT(*) FROM mail_outbox WHERE created_at < ?",
+                "DELETE FROM mail_outbox WHERE created_at < ?",
+                (cutoff(90),),
             )
             conn.execute("ROLLBACK" if dry_run else "COMMIT")
         except Exception:

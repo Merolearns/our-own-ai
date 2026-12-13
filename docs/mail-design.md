@@ -199,3 +199,20 @@ Free build order (all inert until keys/domain exist):
 5. When domain + provider land: publish SPF/DKIM/DMARC,
    alignment test, record evidence, flip the flag, watch
    DMARC reports, tighten policy on schedule.
+
+## Implementation status (Dec 12, 2026)
+
+Free build steps 1-3 landed inert behind `MAIL_ENABLED=0`
+(+ `MAIL_API_KEY` + `MAIL_FROM` required to enable; unsetting the
+key is the kill switch): `mailer.py` outbox/provider interface
+(Resend-shaped, fake in tests), hashed single-use tokens,
+forgot/reset/verify routes (404 while off, uniform answers,
+per-IP + per-email rate limits), session-version kill on reset,
+lead/ticket notification enqueue hooks (verified members only,
+no contact PII, 20/hour/tenant cap), suppression check at
+enqueue, retention purge (tokens 7d past expiry, outbox 90d),
+export/delete cascade. Token-mail outbox bodies are stored
+redacted and never re-sent. Not built: provider bounce/complaint
+webhook, staff invites, digest overflow, notification prefs UI
+(`users.notify_email` column exists, default on). Signup copy and
+the login forgot-password link switch only when mail is enabled.

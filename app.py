@@ -1,6 +1,7 @@
 import argparse
 import functools
 import getpass
+import hashlib
 import json
 import logging
 import os
@@ -35,6 +36,7 @@ import cache
 import errtrack
 import guardrails
 import llm
+import mailer
 import oauth
 import onboarding
 import rag
@@ -1165,6 +1167,21 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             brand=agent_brand(db_path, slug), agent_key=slug,
         ), 404
 
+    @app.before_request
+    def session_version_guard():
+        """Password reset bumps users.session_version; other cookie
+        sessions die here on their next request. Enforced only while
+        mail is enabled (reset exists only then), so flag-off
+        production sessions are untouched."""
+        if not mailer.enabled() or not session.get("user_id"):
+            return None
+        user = store.get_user_by_id(db_path, session["user_id"])
+        if user is None or (user.get("session_version") or 0) != session.get(
+            "sv", 0
+        ):
+            session.clear()
+        return None
+
     @app.after_request
     def security_headers(response):
         # /embed/<slug> is the only frameable route family (design
@@ -1207,6 +1224,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             "legal_links": resolve_agent(request.host, db_path) == "sales",
             "legal_effective_date": LEGAL_EFFECTIVE_DATE,
             "billing_enabled": billing.enabled(),
+            "mail_enabled": mailer.enabled(),
         }
 
     @app.get("/favicon.ico")
@@ -1321,7 +1339,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
                     if first_run:
                         store.seed_parcelco(db_path, user_id)
                     session.clear()
-                    session.update(user_id=user_id, username=username, role="customer")
+                    session.update(user_id=user_id, username=username, role="customer", sv=0)
                     return redirect(url_for("chat"))
         return render_template(
             "auth.html", mode="register", first_run=first_run, error=error
@@ -1353,7 +1371,8 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             ) and _login_allowed_here(user):
                 session.clear()
                 session.update(
-                    user_id=user["id"], username=user["username"], role=user["role"]
+                    user_id=user["id"], username=user["username"],
+                    role=user["role"], sv=user.get("session_version") or 0,
                 )
                 return redirect(url_for("chat"))
             error = "That username and password don't match."
@@ -1391,7 +1410,8 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             return redirect(url_for("login"))
         session.clear()
         session.update(
-            user_id=user["id"], username=user["username"], role=user["role"]
+            user_id=user["id"], username=user["username"], role=user["role"],
+            sv=user.get("session_version") or 0,
         )
         return redirect(url_for("chat"))
 
@@ -1399,6 +1419,112 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
     def logout():
         session.clear()
         return redirect(url_for("login"))
+
+    # Mail flows (docs/mail-design.md). Every route 404s while mail
+    # is disabled, so today they do not exist. Request answers are
+    # one uniform sentence whether or not the email has an account.
+    def mail_rate_ok(kind, email):
+        email_bucket = hashlib.sha256(
+            (email or "").strip().lower().encode("utf-8")
+        ).hexdigest()[:16]
+        allowed, _retry = store.rate_limit_hit_multi(
+            db_path,
+            [
+                (f"mail-{kind}-ip:{request.remote_addr or 'unknown'}", 5, 3600),
+                (f"mail-{kind}-email:{email_bucket}", 3, 3600),
+            ],
+        )
+        return allowed
+
+    @app.route("/forgot-password", methods=["GET", "POST"])
+    def forgot_password():
+        if not mailer.enabled():
+            abort(404)
+        sent = False
+        if request.method == "POST":
+            email = request.form.get("email", "")
+            if mail_rate_ok("reset", email):
+                mailer.request_password_reset(db_path, email)
+            sent = True  # same answer for known, unknown, rate-limited
+        return render_template("forgot_password.html", sent=sent)
+
+    @app.route("/reset-password/<token>", methods=["GET", "POST"])
+    def reset_password(token):
+        if not mailer.enabled():
+            abort(404)
+        user_id = mailer.lookup_token(
+            db_path, token, mailer.PURPOSE_PASSWORD_RESET
+        )
+        if user_id is None:
+            return render_template(
+                "reset_password.html", invalid=True, error=None
+            ), 400
+        error = None
+        if request.method == "POST":
+            password = request.form.get("password", "")
+            if len(password) < PASSWORD_MIN:
+                error = f"Use a password of at least {PASSWORD_MIN} characters."
+            else:
+                consumed = mailer.consume_token(
+                    db_path, token, mailer.PURPOSE_PASSWORD_RESET
+                )
+                if consumed is None:
+                    return render_template(
+                        "reset_password.html", invalid=True, error=None
+                    ), 400
+                store.set_password_hash(
+                    db_path, consumed, auth.hash_password(password)
+                )
+                store.invalidate_mail_tokens(db_path, consumed)
+                user = store.get_user_by_id(db_path, consumed)
+                if user:
+                    mailer.password_changed_notice(db_path, user)
+                session.clear()
+                flash("Password updated. Log in with your new password.")
+                return redirect(url_for("login"))
+        return render_template(
+            "reset_password.html", invalid=False, error=error
+        ), 400 if error else 200
+
+    @app.route("/verify-email/request", methods=["GET", "POST"])
+    def verify_email_request():
+        if not mailer.enabled():
+            abort(404)
+        sent = False
+        if request.method == "POST":
+            email = request.form.get("email", "")
+            if mail_rate_ok("verify", email):
+                mailer.request_email_verification(db_path, email)
+            sent = True
+        return render_template("verify_email.html", sent=sent, invalid=False)
+
+    @app.route("/verify-email/<token>", methods=["GET", "POST"])
+    def verify_email(token):
+        if not mailer.enabled():
+            abort(404)
+        # GET only shows the confirm button: mail scanners prefetch
+        # links, and a prefetched GET must not burn the token.
+        user_id = mailer.lookup_token(
+            db_path, token, mailer.PURPOSE_EMAIL_VERIFY
+        )
+        if user_id is None:
+            return render_template(
+                "verify_email.html", sent=False, invalid=True
+            ), 400
+        if request.method == "POST":
+            consumed = mailer.consume_token(
+                db_path, token, mailer.PURPOSE_EMAIL_VERIFY
+            )
+            if consumed is None:
+                return render_template(
+                    "verify_email.html", sent=False, invalid=True
+                ), 400
+            store.mark_email_verified(db_path, consumed)
+            flash("Email verified. Notifications can reach you now.")
+            return redirect(url_for("login"))
+        return render_template(
+            "verify_email.html", sent=False, invalid=False, confirm=True
+        )
 
     @app.get("/")
     @chat_access
@@ -1863,9 +1989,11 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
                 except ValueError:
                     error = "That username or email is taken. Choose another."
                 else:
+                    if mailer.enabled() and email:
+                        mailer.request_email_verification(db_path, email)
                     session.clear()
                     session.update(
-                        user_id=user_id, username=username, role="customer"
+                        user_id=user_id, username=username, role="customer", sv=0
                     )
                     return redirect(url_for("onboarding_home"))
         return render_template(

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Verify your email{% endblock %}
+{% block content %}
+<section class="auth">
+  <div class="slip auth-slip">
+    <h1>Verify your email</h1>
+    {% if invalid %}
+      <p class="flash error" role="alert">This verification link is invalid or has expired. Request a fresh one.</p>
+      <p class="muted"><a href="{{ url_for('verify_email_request') }}">Request a new verification link</a></p>
+    {% elif confirm %}
+      <p>Confirm this email address for your account.</p>
+      <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="primary">Verify my email</button>
+      </form>
+    {% elif sent %}
+      <p>If that email has an unverified account, a verification link is on its way. The link works for 24 hours.</p>
+    {% else %}
+      <p class="muted">Enter the email on your account and we will send a verification link.</p>
+      <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" autocomplete="email" required>
+        <button class="primary">Send verification link</button>
+      </form>
+    {% endif %}
+    <p class="muted"><a href="{{ url_for('login') }}">Back to log in</a></p>
+  </div>
+</section>
+{% endblock %}

@@ -17,6 +17,7 @@
     </form>
     {% if mode == "login" %}
       {% if google_oauth %}<p class="muted"><a href="{{ url_for('google_login') }}">Continue with Google</a></p>{% endif %}
+      {% if mail_enabled %}<p class="muted"><a href="{{ url_for('forgot_password') }}">Forgot your password?</a></p>{% endif %}
       <p class="muted">New here? <a href="{{ url_for('register') }}">Create an account</a></p>
     {% elif not first_run %}
       <p class="muted">Already registered? <a href="{{ url_for('login') }}">Log in</a></p>

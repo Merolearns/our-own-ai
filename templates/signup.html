@@ -11,7 +11,7 @@
     <p class="eyebrow">Our Own AI by Merolearns Studio</p>
     <h1>Create your agent</h1>
     <p class="lede">Support agent $79/month, lead agent $149/month. Final scope and price are confirmed on the intro call before any payment, and no card is taken here.</p>
-    <p class="fineprint">Onboarding is owner-assisted right now: we set up your facts and guardrails with you through the <a href="{{ intro_call_url }}">15-minute intro call</a>. There is no email verification or password reset yet, because the platform does not send mail — keep your password somewhere safe, and we can reset it with you on a call if you lose it.</p>
+    <p class="fineprint">Onboarding is owner-assisted right now: we set up your facts and guardrails with you through the <a href="{{ intro_call_url }}">15-minute intro call</a>.{% if mail_enabled %} Add your email and we will send a verification link; it is also how password reset and lead/ticket notifications reach you.{% else %} There is no email verification or password reset yet, because the platform does not send mail — keep your password somewhere safe, and we can reset it with you on a call if you lose it.{% endif %}</p>
   </header>
   <section class="panel card">
     {% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
