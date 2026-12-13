@@ -228,3 +228,9 @@ input[type="checkbox"], input[type="radio"] {
 .site-footer nav { display: flex; flex-wrap: wrap; gap: 1.25rem; }
 .legal section { max-width: 72ch; }
 .legal p { max-width: 72ch; }
+
+/* No blue flash on tap/click; keyboard ring stays designed (brand amber). */
+* { -webkit-tap-highlight-color: transparent; }
+a, button, input, textarea, select, summary, [tabindex] { -webkit-tap-highlight-color: transparent; }
+button:active, .primary:active, .cta:active { transform: translateY(1px); filter: brightness(0.94); transition: transform 60ms ease, filter 60ms ease; }
+a:active { filter: brightness(0.92); }
