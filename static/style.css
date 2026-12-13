@@ -234,3 +234,20 @@ input[type="checkbox"], input[type="radio"] {
 a, button, input, textarea, select, summary, [tabindex] { -webkit-tap-highlight-color: transparent; }
 button:active, .primary:active, .cta:active { transform: translateY(1px); filter: brightness(0.94); transition: transform 60ms ease, filter 60ms ease; }
 a:active { filter: brightness(0.92); }
+
+/* Micro-interactions (Dec 13): subtle, smooth, purposeful; brand colors only. */
+button, .primary, .cta, a { transition: background-color 160ms ease, color 160ms ease, box-shadow 160ms ease, filter 160ms ease, transform 60ms ease; }
+.primary:hover, .cta:hover, button.primary:hover { box-shadow: 0 4px 18px rgba(212, 25, 60, 0.35); filter: brightness(1.06); }
+a:hover { filter: brightness(1.12); }
+input:focus, textarea:focus, select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(212, 25, 60, 0.30); }
+details summary { cursor: pointer; list-style: none; }
+details summary::-webkit-details-marker { display: none; }
+details summary::after { content: "\25BE"; float: right; transition: transform 180ms ease; color: var(--kraft); }
+details[open] summary::after { transform: rotate(180deg); }
+.flash, .toast { animation: toast-in 220ms ease-out; }
+@keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--button); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+  button:active, .primary:active, .cta:active { transform: none; }
+}
