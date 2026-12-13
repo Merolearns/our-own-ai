@@ -200,7 +200,7 @@ Free build order (all inert until keys/domain exist):
    alignment test, record evidence, flip the flag, watch
    DMARC reports, tighten policy on schedule.
 
-## Implementation status (Dec 12, 2026)
+## Implementation status (Dec 13, 2026)
 
 Free build steps 1-3 landed inert behind `MAIL_ENABLED=0`
 (+ `MAIL_API_KEY` + `MAIL_FROM` required to enable; unsetting the
@@ -212,7 +212,14 @@ lead/ticket notification enqueue hooks (verified members only,
 no contact PII, 20/hour/tenant cap), suppression check at
 enqueue, retention purge (tokens 7d past expiry, outbox 90d),
 export/delete cascade. Token-mail outbox bodies are stored
-redacted and never re-sent. Not built: provider bounce/complaint
-webhook, staff invites, digest overflow, notification prefs UI
+redacted and never re-sent. Staff invites landed Dec 13, 2026:
+owner-only create/revoke on the onboarding embed page, hashed
+single-use 7-day token, one pending per email per tenant, 20/day
+per-tenant cap, copy-link shown to the owner while mail is off and
+the email sent only when mail is enabled; accept at `/invite/<token>`
+(GET confirm, scanner-safe) requires signing in with the invited
+email and grants a staff membership on that tenant only.
+Not built: provider bounce/complaint
+webhook, digest overflow, notification prefs UI
 (`users.notify_email` column exists, default on). Signup copy and
 the login forgot-password link switch only when mail is enabled.

@@ -9,6 +9,7 @@ import re
 import secrets
 import time
 import uuid
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -1912,8 +1913,101 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             "billing.html",
             tenants=tenants,
             billing_enabled=billing.enabled(),
+            checkout_ready={
+                plan: billing.checkout_configured(plan)
+                for plan in billing.PLANS
+            },
+            is_platform_staff=_is_staff(),
             plans=billing.PLANS,
         )
+
+    @app.post("/staff/billing/<int:tenant_id>/checkout")
+    @staff_required
+    def staff_billing_checkout(tenant_id):
+        # Staff-generated payment link (design checkout flow v1):
+        # platform staff only — a tenant member creating their own
+        # link is the later self-serve path, not this route. Inert
+        # until BILLING_ENABLED + STRIPE_SECRET_KEY + plan Price ID.
+        if not _is_staff():
+            abort(404)
+        tenant = store.get_tenant_by_id(db_path, tenant_id)
+        if tenant is None:
+            abort(404)
+        plan = request.form.get("plan", "")
+        if plan not in billing.PLANS:
+            flash("Choose the support or lead plan.", "error")
+            return redirect(url_for("staff_billing"))
+        if not billing.checkout_configured(plan):
+            flash(
+                "Billing is not configured yet (flag, Stripe key, and "
+                "plan price all required). No link was created.",
+                "error",
+            )
+            return redirect(url_for("staff_billing"))
+        setup_fee_cents = None
+        setup_raw = request.form.get("setup_fee", "").strip()
+        if setup_raw:
+            try:
+                setup_fee_cents = int(
+                    (Decimal(setup_raw) * 100).to_integral_value()
+                )
+                if Decimal(setup_raw) * 100 != setup_fee_cents:
+                    raise InvalidOperation
+            except (InvalidOperation, ValueError):
+                flash(
+                    "Setup fee must be a dollar amount like 250 or "
+                    "250.00, or blank for none.",
+                    "error",
+                )
+                return redirect(url_for("staff_billing"))
+        base = mailer.base_url() or request.host_url.rstrip("/")
+        try:
+            session_obj = billing.create_checkout_link(
+                db_path, tenant, plan,
+                success_url=f"{base}/onboarding",
+                cancel_url=f"{base}/onboarding",
+                setup_fee_cents=setup_fee_cents,
+                client=app.config.get("STRIPE_CLIENT"),
+            )
+        except billing.BillingError as error:
+            flash(f"Checkout link failed: {error}", "error")
+            return redirect(url_for("staff_billing"))
+        flash(
+            f"Checkout link for {tenant['name']} "
+            f"({billing.PLANS[plan]['label']}): {session_obj['url']} "
+            "Send it to the owner; the agent activates when Stripe "
+            "confirms payment, not when the link is opened.",
+            "ok",
+        )
+        return redirect(url_for("staff_billing"))
+
+    @app.post("/billing/portal/<slug>")
+    @login_required
+    def billing_portal(slug):
+        # Owner-only Billing Portal handoff (design: no portal access
+        # for staff-role members; cross-tenant is 404). 404 while
+        # billing is off, exactly like the webhook.
+        if not billing.enabled():
+            abort(404)
+        platform_host_only()
+        row = owned_tenant_agent(slug)
+        tenant = store.get_tenant_by_id(db_path, row["tenant_id"])
+        if not billing.checkout_configured():
+            flash(
+                "Billing is not configured yet. Nothing was charged.",
+                "error",
+            )
+            return redirect(url_for("onboarding_embed", slug=slug))
+        base = mailer.base_url() or request.host_url.rstrip("/")
+        try:
+            session_obj = billing.create_portal_link(
+                db_path, tenant, return_url=f"{base}/onboarding",
+                client=app.config.get("STRIPE_CLIENT"),
+            )
+        except billing.BillingError as error:
+            flash(str(error), "error")
+            return redirect(url_for("onboarding_embed", slug=slug))
+        return redirect(session_obj["url"])
 
     # --- Signup + onboarding (design section 3, step 6) -----------------
     # Platform-host routes: like the marketing pages they live on the
@@ -2342,6 +2436,118 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             flash(f"{user['username']} can now work this agent's inbox.", "ok")
         return redirect(url_for("onboarding_embed", slug=slug))
 
+    @app.post("/onboarding/<slug>/invite")
+    @login_required
+    def onboarding_invite_staff(slug):
+        # Email staff invite (docs/mail-design.md flow 3). Owner-only.
+        # Creation works with mail off: the owner copy-pastes the link
+        # meanwhile; the email sends only when mail is enabled.
+        platform_host_only()
+        row = owned_tenant_agent(slug)
+        email = request.form.get("email", "").strip().lower()
+        if len(email) > 254 or not re.fullmatch(
+            r"[^@\s]+@[^@\s]+\.[^@\s]+", email
+        ):
+            flash("Enter a valid email address for the invite.", "error")
+            return redirect(url_for("onboarding_embed", slug=slug))
+        if not mailer.invite_rate_ok(db_path, row["tenant_id"]):
+            flash(
+                "Invite limit reached for today. Try again tomorrow.",
+                "error",
+            )
+            return redirect(url_for("onboarding_embed", slug=slug))
+        tenant = store.get_tenant_by_id(db_path, row["tenant_id"])
+        _invite_id, raw = mailer.create_staff_invite(
+            db_path, tenant, email, invited_by=session["user_id"]
+        )
+        base = mailer.base_url() or request.host_url.rstrip("/")
+        link = f"{base}/invite/{raw}"
+        if mailer.enabled():
+            flash(
+                f"Invite emailed to {email}. It works for 7 days. "
+                f"Copy-link if needed: {link}",
+                "ok",
+            )
+        else:
+            flash(
+                f"Invite created for {email} (mail is off, so send "
+                f"them this link yourself; it works for 7 days): {link}",
+                "ok",
+            )
+        return redirect(url_for("onboarding_embed", slug=slug))
+
+    @app.post("/onboarding/<slug>/invite/<int:invite_id>/revoke")
+    @login_required
+    def onboarding_revoke_invite(slug, invite_id):
+        platform_host_only()
+        row = owned_tenant_agent(slug)
+        if store.revoke_staff_invite(db_path, row["tenant_id"], invite_id):
+            flash("Invite revoked. Its link no longer works.", "ok")
+        else:
+            flash("That invite is no longer pending.", "error")
+        return redirect(url_for("onboarding_embed", slug=slug))
+
+    @app.route("/invite/<token>", methods=["GET", "POST"])
+    def accept_invite(token):
+        # GET only shows the confirm page: mail scanners prefetch
+        # links, and a prefetched GET must not burn the invite.
+        # Accepting requires signing in with the invited email, so a
+        # forwarded link alone grants nothing.
+        platform_host_only()
+        invite = mailer.lookup_staff_invite(db_path, token)
+        if invite is None:
+            return render_template(
+                "invite.html", brand=PRODUCT_BRAND, agent_key="product",
+                demo_label=None, intro_call_url=INTRO_CALL_URL,
+                invalid=True, invite=None, tenant=None, error=None,
+            ), 400
+        tenant = store.get_tenant_by_id(db_path, invite["tenant_id"])
+        error = None
+        if request.method == "POST":
+            if not session.get("user_id"):
+                flash(
+                    "Sign in or create an account with the invited "
+                    "email first, then open the invite link again."
+                )
+                return redirect(url_for("login"))
+            user = store.get_user_by_id(db_path, session["user_id"])
+            if not user or (user.get("email") or "").strip().lower() \
+                    != invite["email"]:
+                error = (
+                    "This invite is for a different email address. "
+                    "Sign in with the invited email to accept it."
+                )
+                return render_template(
+                    "invite.html", brand=PRODUCT_BRAND,
+                    agent_key="product", demo_label=None,
+                    intro_call_url=INTRO_CALL_URL, invalid=False,
+                    invite=invite, tenant=tenant, error=error,
+                ), 403
+            outcome = mailer.accept_staff_invite(
+                db_path, token, session["user_id"]
+            )
+            if outcome is None:
+                return render_template(
+                    "invite.html", brand=PRODUCT_BRAND,
+                    agent_key="product", demo_label=None,
+                    intro_call_url=INTRO_CALL_URL, invalid=True,
+                    invite=None, tenant=None, error=None,
+                ), 400
+            if outcome["already_member"]:
+                flash(
+                    f"You already have access to {tenant['name']}.", "ok"
+                )
+            else:
+                flash(
+                    f"You can now work the {tenant['name']} inbox.", "ok"
+                )
+            return redirect(url_for("onboarding_home"))
+        return render_template(
+            "invite.html", brand=PRODUCT_BRAND, agent_key="product",
+            demo_label=None, intro_call_url=INTRO_CALL_URL,
+            invalid=False, invite=invite, tenant=tenant, error=error,
+        )
+
     @app.route("/onboarding/<slug>/embed", methods=["GET", "POST"])
     @login_required
     def onboarding_embed(slug):
@@ -2369,6 +2575,9 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
         snippet = (
             f'<script src="{base}/widget.js" data-agent="{slug}" async></script>'
         )
+        is_owner = store.membership_role(
+            db_path, row["tenant_id"], session.get("user_id")
+        ) == "owner"
         return render_template(
             "onboarding_embed.html",
             **onboarding_context(
@@ -2376,6 +2585,11 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
                 snippet=snippet,
                 hosted_url=f"{base}/t/{slug}",
                 allowed_origins="\n".join(row["config"].get("allowed_origins") or []),
+                is_owner=is_owner,
+                invites=(
+                    store.list_staff_invites(db_path, row["tenant_id"])
+                    if is_owner else []
+                ),
             ),
         )
 

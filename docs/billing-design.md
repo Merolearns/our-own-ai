@@ -1,15 +1,23 @@
 # Our Own AI — Billing Design (Dec 12, 2026)
 
-Implementation status (Dec 12, 2026): free build steps 1–2 and the
-read-only half of step 3 are built and inert — additive schema
+Implementation status (Dec 13, 2026): free build steps 1–4 are
+built and inert — additive schema
 (`billing_subscriptions`, `billing_events`,
 `tenants.stripe_customer_id`), the state machine + entitlement gate
 behind `BILLING_ENABLED` (off = today's behavior exactly; the
 showcase template is never billed), the signature-verified webhook
 endpoint with the idempotency ledger (`billing.py`, stdlib HMAC, no
-SDK), and a read-only staff panel at `/staff/billing`. Still not
-built: checkout-link creation, the owner portal route, and
-reconciliation — all wait on the owner-word items below. Flipping
+SDK), the staff panel at `/staff/billing` with platform-staff
+checkout-link creation (plan + optional per-session setup fee,
+idempotency key tenant+plan+date), the owner-only portal route
+`POST /billing/portal/<slug>` (404 while billing is off,
+cross-tenant/staff-role 404), and nightly reconciliation
+(`tools/billing_reconcile.py`, dry-run default, `--apply` mirrors
+status only, skipped cleanly while unconfigured). Checkout/portal
+additionally require `STRIPE_SECRET_KEY` and the plan Price IDs in
+env; the Stripe client is stdlib form-encoded HTTPS, fake-injected
+in tests, never called live. Still owner-word: the Stripe account,
+keys, catalog, tax posture, and the $1 live test below. Flipping
 the flag before seed tenants (Scoopy, Sales) hold subscriptions
 would pause their agents, so the flip is part of the live procedure,
 not a standalone switch.

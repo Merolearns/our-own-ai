@@ -36,6 +36,10 @@ TOKEN_TTLS = {
     PURPOSE_PASSWORD_RESET: timedelta(hours=1),
     PURPOSE_EMAIL_VERIFY: timedelta(hours=24),
 }
+# Staff invite links live 7 days (docs/mail-design.md flow 3).
+INVITE_TTL = timedelta(days=7)
+# Invite creation cap per tenant per day (design abuse controls).
+INVITE_CAP_PER_DAY = 20
 # Notification cap per tenant per hour (design: overflow digest is
 # later; for now overflow is dropped and logged, so a spammy widget
 # cannot turn us into a mail cannon at the owner).
@@ -265,6 +269,85 @@ def request_email_verification(db_path, email, provider=None):
         "notifications and password resets.\n",
         user_id=user["id"], sensitive=True, provider=provider,
     )
+
+
+# Staff invites -----------------------------------------------------------------
+# Owner invites staff by email (docs/mail-design.md flow 3). Creation
+# works with mail off — the owner copy-pastes the link meanwhile —
+# and the email is sent only when mail is enabled. The token is
+# hashed at rest, single-use, 7-day expiry, revocable, one pending
+# per email per tenant; accepting grants a staff membership on the
+# invite's tenant only.
+
+
+def create_staff_invite(db_path, tenant, email, invited_by=None,
+                        provider=None, now=None):
+    """Mint an invite; returns (invite_id, raw_token).
+
+    Sends the invite email only when mail is enabled; while disabled
+    nothing is queued, so no stale token link can flush later. The
+    caller shows the copy-link to the owner either way."""
+    email = (email or "").strip().lower()
+    now = now or datetime.now(timezone.utc)
+    raw = secrets.token_urlsafe(32)
+    expires = (now + INVITE_TTL).isoformat(timespec="microseconds")
+    invite_id = store.create_staff_invite(
+        db_path, tenant["id"], email, _hash_token(raw), expires,
+        invited_by=invited_by,
+    )
+    if enabled():
+        link = f"{base_url()}/invite/{raw}"
+        enqueue(
+            db_path, email, "staff_invite",
+            f"You are invited to help run {tenant['name']}",
+            f"The owner of {tenant['name']} invited you to work its "
+            "agent inbox (tickets and leads) on "
+            f"{PRODUCT_NAME}.\n\n"
+            "Open this link within 7 days, sign up or sign in with "
+            f"this email address, and accept:\n{link}\n\n"
+            "If you were not expecting this, ignore this email; "
+            "nothing happens without accepting.\n",
+            tenant_id=tenant["id"], sensitive=True, provider=provider,
+        )
+    return invite_id, raw
+
+
+def lookup_staff_invite(db_path, raw_token, now=None):
+    """Live invite row for a token without burning it (confirm page
+    display; scanner prefetch must not consume), else None."""
+    if not raw_token:
+        return None
+    row = store.get_staff_invite(db_path, _hash_token(raw_token))
+    if row is None or row["accepted_at"] is not None \
+            or row["revoked_at"] is not None:
+        return None
+    now = now or datetime.now(timezone.utc)
+    if row["expires_at"] <= now.isoformat(timespec="microseconds"):
+        return None
+    return row
+
+
+def accept_staff_invite(db_path, raw_token, user_id, now=None):
+    """Burn the invite and grant the membership; outcome dict or
+    None. Email matching is the route's job; tenant scoping and
+    single-use are enforced atomically in the store."""
+    if not raw_token:
+        return None
+    now_iso = (now or datetime.now(timezone.utc)).isoformat(
+        timespec="microseconds"
+    )
+    return store.accept_staff_invite(
+        db_path, _hash_token(raw_token), user_id, now=now_iso
+    )
+
+
+def invite_rate_ok(db_path, tenant_id, now=None) -> bool:
+    """Per-tenant daily invite cap, counted from invite rows."""
+    now = now or datetime.now(timezone.utc)
+    since = (now - timedelta(days=1)).isoformat(timespec="microseconds")
+    return store.count_recent_staff_invites(
+        db_path, tenant_id, since
+    ) < INVITE_CAP_PER_DAY
 
 
 # Lead/ticket notifications ------------------------------------------------------

@@ -12,9 +12,13 @@ truth; this module only decides whether a published agent may serve.
 
 import hashlib
 import hmac
+import json
 import logging
 import os
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 
 import store
@@ -468,3 +472,322 @@ def process_event(db_path, event):
     )
     outcome["duplicate"] = False
     return outcome
+
+
+# Checkout / portal / reconciliation (design free build steps 3-4) -------
+# Still inert: creating links requires BILLING_ENABLED=1 AND
+# STRIPE_SECRET_KEY (and the plan's Price ID in env). No account or
+# keys exist today, so every route built on this fails closed. The
+# client is a thin stdlib form-encoded HTTPS wrapper — no SDK — and
+# tests inject a fake, so nothing here touches the network in tests.
+# Entitlement still comes only from webhooks, never from a redirect
+# or from creating a checkout session.
+
+
+class BillingError(Exception):
+    """A billing action could not be completed. Messages are safe to
+    show staff; they never carry the secret key or card data."""
+
+
+def secret_key():
+    return os.environ.get("STRIPE_SECRET_KEY", "")
+
+
+def checkout_configured(plan=None) -> bool:
+    """Flag on + secret key present (+ the plan's Price ID when a
+    plan is named). Anything missing: checkout/portal fail closed."""
+    if not enabled() or not secret_key():
+        return False
+    if plan is not None:
+        return bool(os.environ.get(PRICE_ENV.get(plan, ""), ""))
+    return True
+
+
+def _flatten_params(params, prefix=""):
+    """Stripe's form encoding: nested dicts/lists become
+    line_items[0][price]=... pairs."""
+    pairs = []
+    if isinstance(params, dict):
+        items = params.items()
+    elif isinstance(params, (list, tuple)):
+        items = enumerate(params)
+    else:
+        return [(prefix, params)]
+    for key, value in items:
+        name = f"{prefix}[{key}]" if prefix else str(key)
+        if isinstance(value, (dict, list, tuple)):
+            pairs.extend(_flatten_params(value, name))
+        elif value is not None:
+            pairs.append((name, value))
+    return pairs
+
+
+class StripeClient:
+    """Minimal Stripe API client (stdlib only). One method per call
+    the design needs; tests inject a fake with the same surface."""
+
+    base_url = "https://api.stripe.com/v1"
+
+    def __init__(self, key=None):
+        self.key = key or secret_key()
+
+    def _request(self, method, path, params=None, idempotency_key=None):
+        if not self.key:
+            raise BillingError("Stripe secret key is not configured")
+        pairs = _flatten_params(params or {})
+        url = f"{self.base_url}{path}"
+        data = None
+        if method == "GET":
+            if pairs:
+                url += "?" + urllib.parse.urlencode(pairs)
+        else:
+            data = urllib.parse.urlencode(pairs).encode("utf-8")
+        headers = {"Authorization": f"Bearer {self.key}"}
+        if data is not None:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
+        request = urllib.request.Request(
+            url, data=data, method=method, headers=headers
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            detail = ""
+            try:
+                body = json.loads(error.read().decode("utf-8"))
+                detail = (body.get("error") or {}).get("message", "")
+            except Exception:
+                pass
+            raise BillingError(
+                f"Stripe request failed ({error.code})"
+                + (f": {detail}" if detail else "")
+            ) from None
+        except (urllib.error.URLError, TimeoutError, ValueError) as error:
+            raise BillingError(
+                f"Stripe request failed: {type(error).__name__}"
+            ) from None
+
+    def create_customer(self, tenant):
+        return self._request("POST", "/customers", {
+            "name": tenant.get("name"),
+            "metadata": {"tenant_id": str(tenant["id"])},
+        })
+
+    def create_checkout_session(self, params, idempotency_key):
+        return self._request(
+            "POST", "/checkout/sessions", params,
+            idempotency_key=idempotency_key,
+        )
+
+    def create_portal_session(self, customer_id, return_url):
+        return self._request("POST", "/billing_portal/sessions", {
+            "customer": customer_id,
+            "return_url": return_url,
+        })
+
+    def list_subscriptions(self):
+        """Every subscription, all statuses, paged. Reconciliation
+        compares this against the local mirror."""
+        subscriptions = []
+        starting_after = None
+        while True:
+            params = {"status": "all", "limit": 100}
+            if starting_after:
+                params["starting_after"] = starting_after
+            page = self._request("GET", "/subscriptions", params)
+            data = page.get("data") or []
+            subscriptions.extend(data)
+            if not page.get("has_more") or not data:
+                return subscriptions
+            starting_after = data[-1].get("id")
+
+
+def _client(client=None):
+    return client if client is not None else StripeClient()
+
+
+def create_checkout_link(db_path, tenant, plan, success_url, cancel_url,
+                         setup_fee_cents=None, client=None, today=None):
+    """Staff-generated Checkout link for one tenant (design checkout
+    flow v1). Creates/reuses the Stripe Customer, then a
+    subscription-mode session: plan Price + optional one-time
+    done-for-you setup line item at the agreed amount. Returns the
+    session dict (id, url). Writes nothing but the customer link;
+    entitlement arrives by webhook or not at all."""
+    if plan not in PLANS:
+        raise BillingError(f"unknown plan: {plan}")
+    price_id = os.environ.get(PRICE_ENV[plan], "")
+    if not price_id:
+        raise BillingError(
+            f"{PRICE_ENV[plan]} is not configured; create the catalog "
+            "Price first"
+        )
+    if setup_fee_cents is not None:
+        try:
+            setup_fee_cents = int(setup_fee_cents)
+        except (TypeError, ValueError):
+            raise BillingError("setup fee must be a whole number of cents")
+        if setup_fee_cents < 0 or setup_fee_cents > 10_000_000:
+            raise BillingError("setup fee is out of range")
+        if setup_fee_cents == 0:
+            setup_fee_cents = None
+    client = _client(client)
+    customer_id = tenant.get("stripe_customer_id")
+    if not customer_id:
+        customer = client.create_customer(tenant)
+        customer_id = customer.get("id")
+        if not customer_id or not store.link_stripe_customer(
+            db_path, tenant["id"], customer_id
+        ):
+            raise BillingError(
+                "could not link the Stripe customer to this business"
+            )
+    line_items = [{"price": price_id, "quantity": 1}]
+    if setup_fee_cents:
+        line_items.append({
+            "quantity": 1,
+            "price_data": {
+                "currency": "usd",
+                "unit_amount": setup_fee_cents,
+                "product_data": {"name": "Done-for-you setup"},
+            },
+        })
+    metadata = {"tenant_id": str(tenant["id"]), "plan": plan}
+    if setup_fee_cents:
+        metadata["setup_fee_cents"] = str(setup_fee_cents)
+    params = {
+        "mode": "subscription",
+        "customer": customer_id,
+        "client_reference_id": str(tenant["id"]),
+        "success_url": success_url,
+        "cancel_url": cancel_url,
+        "line_items": line_items,
+        "metadata": metadata,
+        "subscription_data": {"metadata": metadata},
+    }
+    # Idempotency (design layer 3): a double-click on the same day
+    # mints one session, not two.
+    day = today or datetime.now(timezone.utc).date().isoformat()
+    session = client.create_checkout_session(
+        params, idempotency_key=f"checkout-{tenant['id']}-{plan}-{day}"
+    )
+    if not session.get("url"):
+        raise BillingError("Stripe returned no checkout URL")
+    return session
+
+
+def create_portal_link(db_path, tenant, return_url, client=None):
+    """Owner-only Billing Portal session (update card, invoices,
+    cancel at period end). Authorization is the route's job; this
+    refuses a tenant with no linked customer."""
+    customer_id = tenant.get("stripe_customer_id")
+    if not customer_id:
+        raise BillingError(
+            "no billing account yet; a checkout link comes first"
+        )
+    session = _client(client).create_portal_session(customer_id, return_url)
+    if not session.get("url"):
+        raise BillingError("Stripe returned no portal URL")
+    return session
+
+
+def reconcile(db_path, client=None, apply=False):
+    """Diff Stripe subscriptions against the local mirror.
+
+    Report-only by default (dry-run): drift is listed, nothing is
+    written. With apply=True the only writes are status mirroring
+    for matched subscriptions (and creating a missing mirror row
+    when its tenant resolves) — design: never silently auto-fix
+    beyond status mirroring. A local row with no provider twin is
+    reported, never deleted."""
+    provider = _client(client).list_subscriptions()
+    local_rows = store.list_all_billing_subscriptions(db_path)
+    local = {row["stripe_subscription_id"]: row for row in local_rows}
+    drift = []
+    mirrored = 0
+    seen = set()
+    for obj in provider:
+        subscription_id = obj.get("id")
+        if not subscription_id:
+            continue
+        seen.add(subscription_id)
+        row = local.get(subscription_id)
+        if row is None:
+            tenant_id = _tenant_id_from(
+                obj, db_path, subscription_id=subscription_id,
+                customer_id=obj.get("customer"),
+            )
+            drift.append({
+                "kind": "missing_local",
+                "stripe_subscription_id": subscription_id,
+                "tenant_id": tenant_id,
+                "provider_status": obj.get("status"),
+            })
+            if apply and tenant_id is not None:
+                _mirror_subscription(
+                    db_path, obj, int(time.time()),
+                    deleted=obj.get("status") == "canceled",
+                )
+                mirrored += 1
+            continue
+        differences = {}
+        if row["status"] != obj.get("status"):
+            differences["status"] = {
+                "local": row["status"], "provider": obj.get("status"),
+            }
+        provider_period_end = _period_end_from(obj)
+        if provider_period_end and \
+                row.get("current_period_end") != provider_period_end:
+            differences["current_period_end"] = {
+                "local": row.get("current_period_end"),
+                "provider": provider_period_end,
+            }
+        provider_cancel = 1 if obj.get("cancel_at_period_end") else 0
+        if (row.get("cancel_at_period_end") or 0) != provider_cancel:
+            differences["cancel_at_period_end"] = {
+                "local": row.get("cancel_at_period_end"),
+                "provider": provider_cancel,
+            }
+        if differences:
+            drift.append({
+                "kind": "mismatch",
+                "stripe_subscription_id": subscription_id,
+                "tenant_id": row["tenant_id"],
+                "differences": differences,
+            })
+            if apply:
+                fields = {
+                    "status": obj.get("status") or row["status"],
+                    "cancel_at_period_end": provider_cancel,
+                }
+                if provider_period_end:
+                    fields["current_period_end"] = provider_period_end
+                price_id = _price_id_from(obj, row)
+                if price_id:
+                    fields["stripe_price_id"] = price_id
+                plan = _plan_from(obj, row)
+                if plan:
+                    fields["plan"] = plan
+                if fields["status"] in SERVING_STATUSES:
+                    fields["past_due_since"] = None
+                store.save_billing_subscription(
+                    db_path, subscription_id, **fields
+                )
+                mirrored += 1
+    for subscription_id, row in local.items():
+        if subscription_id not in seen:
+            drift.append({
+                "kind": "missing_provider",
+                "stripe_subscription_id": subscription_id,
+                "tenant_id": row["tenant_id"],
+                "local_status": row["status"],
+            })
+    return {
+        "checked_provider": len(provider),
+        "checked_local": len(local_rows),
+        "drift": drift,
+        "applied": bool(apply),
+        "mirrored": mirrored,
+    }

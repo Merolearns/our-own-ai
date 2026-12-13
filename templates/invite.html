@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Staff invite{% endblock %}
+{% block content %}
+<section class="auth">
+  <div class="slip auth-slip">
+    <h1>Staff invite</h1>
+    {% if invalid %}
+      <p class="flash error" role="alert">This invite link is invalid, expired, or already used. Ask the business owner for a fresh one.</p>
+    {% else %}
+      <p>You are invited to work the <strong>{{ tenant.name }}</strong> agent inbox (tickets and leads) as staff.</p>
+      <p class="muted">This invite is for {{ invite.email }} and works until {{ invite.expires_at[:10] }}. Sign in or create an account with that email address, then accept.</p>
+      {% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
+      {% if session.get("user_id") %}
+      <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="primary">Accept invite</button>
+      </form>
+      {% else %}
+      <p><a href="{{ url_for('signup') }}">Create an account</a> with {{ invite.email }}, or <a href="{{ url_for('login') }}">log in</a>, then open this invite link again to accept.</p>
+      {% endif %}
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

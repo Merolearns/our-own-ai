@@ -435,6 +435,28 @@ CREATE TABLE IF NOT EXISTS mail_suppressions (
     reason TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+-- Staff invites (docs/mail-design.md flow 3). One pending invite per
+-- email per tenant: creating a fresh invite revokes the previous
+-- pending one. Only the SHA-256 hash of the invite token is stored;
+-- the raw token lives in the emailed / copy-pasted link and nowhere
+-- at rest. Accepting grants a 'staff' membership on exactly this
+-- tenant; there is no cross-tenant path.
+CREATE TABLE IF NOT EXISTS staff_invites (
+    id INTEGER PRIMARY KEY,
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+    email TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'staff',
+    token_hash TEXT UNIQUE NOT NULL,
+    invited_by INTEGER REFERENCES users(id),
+    expires_at TEXT NOT NULL,
+    accepted_at TEXT,
+    accepted_by INTEGER REFERENCES users(id),
+    revoked_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_staff_invites_tenant
+    ON staff_invites(tenant_id, created_at);
 """
 
 # Published retention periods (privacy policy section 1.7). The nightly
@@ -2404,6 +2426,134 @@ def tenant_notification_recipients(db_path, tenant_id):
         ))
 
 
+def list_all_billing_subscriptions(db_path):
+    """Every mirrored subscription row, for nightly reconciliation
+    against the provider list (tools/billing_reconcile.py)."""
+    with _connect(db_path) as conn:
+        return _rows(conn.execute(
+            "SELECT * FROM billing_subscriptions ORDER BY id"
+        ))
+
+
+# Staff invites (docs/mail-design.md flow 3) -------------------------------
+# Rows only; token minting and mail live in mailer.py. Hashes at rest,
+# single-use, expiring, revocable, one pending per email per tenant.
+
+
+def create_staff_invite(db_path, tenant_id, email, token_hash, expires_at,
+                        invited_by=None, role="staff") -> int:
+    """Store a pending invite, revoking any still-pending invite for
+    the same tenant + email (a fresh link kills the previous one)."""
+    email = (email or "").strip().lower()
+    now = _utc_now()
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE staff_invites SET revoked_at = ? WHERE tenant_id = ?"
+            " AND email = ? AND accepted_at IS NULL AND revoked_at IS NULL",
+            (now, tenant_id, email),
+        )
+        cur = conn.execute(
+            "INSERT INTO staff_invites (tenant_id, email, role, token_hash,"
+            " invited_by, expires_at, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (tenant_id, email, role, token_hash, invited_by, expires_at, now),
+        )
+        return cur.lastrowid
+
+
+def get_staff_invite(db_path, token_hash):
+    if not token_hash:
+        return None
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM staff_invites WHERE token_hash = ?",
+            (token_hash,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_staff_invites(db_path, tenant_id, limit=50):
+    """This tenant's invites, newest first. Token hashes are never
+    returned to a page; the owner sees email/status/expiry only."""
+    with _connect(db_path) as conn:
+        return _rows(conn.execute(
+            "SELECT id, tenant_id, email, role, invited_by, expires_at,"
+            " accepted_at, accepted_by, revoked_at, created_at"
+            " FROM staff_invites WHERE tenant_id = ?"
+            " ORDER BY id DESC LIMIT ?",
+            (tenant_id, limit),
+        ))
+
+
+def revoke_staff_invite(db_path, tenant_id, invite_id) -> bool:
+    """Revoke one pending invite. Scoped by tenant: an owner can
+    never revoke (or probe) another tenant's invite."""
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE staff_invites SET revoked_at = ? WHERE id = ?"
+            " AND tenant_id = ? AND accepted_at IS NULL"
+            " AND revoked_at IS NULL",
+            (_utc_now(), invite_id, tenant_id),
+        )
+        return cur.rowcount == 1
+
+
+def count_recent_staff_invites(db_path, tenant_id, since_iso) -> int:
+    """Invite-creation rate accounting per tenant (design abuse
+    controls: invite sends per tenant per day)."""
+    with _connect(db_path) as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM staff_invites WHERE tenant_id = ?"
+            " AND created_at >= ?",
+            (tenant_id, since_iso),
+        ).fetchone()[0]
+
+
+def accept_staff_invite(db_path, token_hash, user_id, now=None):
+    """Atomically burn a live invite and grant its membership.
+
+    Returns {"tenant_id", "role", "already_member"} or None for an
+    expired / used / revoked / unknown token. An existing membership
+    is never replaced: an owner accepting a staff invite stays owner.
+    The membership lands on the invite's tenant only — the token
+    carries no tenant choice for the accepter to tamper with."""
+    now = now or _utc_now()
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT id, tenant_id, role FROM staff_invites"
+            " WHERE token_hash = ? AND accepted_at IS NULL"
+            " AND revoked_at IS NULL AND expires_at > ?",
+            (token_hash, now),
+        ).fetchone()
+        if row is None:
+            conn.execute("ROLLBACK")
+            return None
+        invite_id, tenant_id, role = row[0], row[1], row[2]
+        existing = conn.execute(
+            "SELECT role FROM memberships WHERE tenant_id = ?"
+            " AND user_id = ?",
+            (tenant_id, user_id),
+        ).fetchone()
+        if existing is None:
+            conn.execute(
+                "INSERT INTO memberships (tenant_id, user_id, role,"
+                " created_at) VALUES (?, ?, ?, ?)",
+                (tenant_id, user_id, role, now),
+            )
+        conn.execute(
+            "UPDATE staff_invites SET accepted_at = ?, accepted_by = ?"
+            " WHERE id = ?",
+            (now, user_id, invite_id),
+        )
+        conn.execute("COMMIT")
+        return {
+            "tenant_id": tenant_id,
+            "role": existing[0] if existing else role,
+            "already_member": existing is not None,
+        }
+
+
 def migrate_seed_agent(db_path, slug, old_prompt_version, new_prompt_version, seed_config):
     """Step-3 seed migration for tenants 1-3, idempotent: move the
     prompt version to the template prompt only when the row still
@@ -2730,6 +2880,16 @@ def export_tenant_data(db_path, tenant_id, requesting_user_id=None):
                 " WHERE tenant_id = ? ORDER BY id",
                 (tenant_id,),
             ),
+            # Staff invites for this workspace, without token hashes
+            # (a hash is a credential verifier; it never exports).
+            "staff_invites": _export_rows(
+                conn,
+                "SELECT id, tenant_id, email, role, invited_by,"
+                " expires_at, accepted_at, accepted_by, revoked_at,"
+                " created_at FROM staff_invites WHERE tenant_id = ?"
+                " ORDER BY id",
+                (tenant_id,),
+            ),
             "orders": _export_rows(
                 conn,
                 "SELECT o.* FROM orders o JOIN users u ON u.id = o.user_id"
@@ -3020,6 +3180,11 @@ def delete_tenant_data(db_path, tenant_id, account_user_id=None):
                 (tenant_id,),
             )
             delete(
+                "staff_invites",
+                "DELETE FROM staff_invites WHERE tenant_id = ?",
+                (tenant_id,),
+            )
+            delete(
                 "memberships",
                 "DELETE FROM memberships WHERE tenant_id = ?",
                 (tenant_id,),
@@ -3179,6 +3344,15 @@ def purge_expired(db_path, now=None, dry_run=False):
                 "SELECT COUNT(*) FROM mail_outbox WHERE created_at < ?",
                 "DELETE FROM mail_outbox WHERE created_at < ?",
                 (cutoff(90),),
+            )
+            # Staff invites carry an email address; once expired the
+            # token is worthless, so the row goes a week later (same
+            # window as mail tokens). Live invites are never purged.
+            apply(
+                "staff_invites",
+                "SELECT COUNT(*) FROM staff_invites WHERE expires_at < ?",
+                "DELETE FROM staff_invites WHERE expires_at < ?",
+                (cutoff(7),),
             )
             conn.execute("ROLLBACK" if dry_run else "COMMIT")
         except Exception:

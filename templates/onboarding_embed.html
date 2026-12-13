@@ -31,7 +31,31 @@
 
   <section class="panel card">
     <h2>Staff inbox access</h2>
-    <p>There are no email invites yet. Your staff sign up first, then you add their username here and they can work this agent's tickets and leads.</p>
+    {% if is_owner %}
+    <p>Invite staff by email. The link works for 7 days and grants inbox access to this business only.{% if mail_enabled %} The invite is emailed for you.{% else %} Mail is off, so you send the copy-link yourself.{% endif %}</p>
+    <form method="post" action="{{ url_for('onboarding_invite_staff', slug=agent_row.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="invite-email">Staff email</label>
+      <input id="invite-email" name="email" type="email" autocomplete="email" required>
+      <button class="primary">Create invite</button>
+    </form>
+    {% if invites %}
+    <ul>
+      {% for invite in invites %}
+      <li>{{ invite.email }} —
+        {% if invite.accepted_at %}accepted{% elif invite.revoked_at %}revoked{% else %}pending until {{ invite.expires_at[:10] }}
+        <form method="post" action="{{ url_for('onboarding_revoke_invite', slug=agent_row.id, invite_id=invite.id) }}" style="display:inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button>Revoke</button>
+        </form>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    <p class="muted">Already has an account? Add their username instead:</p>
+    {% else %}
+    <p>Your staff sign up first, then the owner adds their username here and they can work this agent's tickets and leads.</p>
+    {% endif %}
     <form method="post" action="{{ url_for('onboarding_add_staff', slug=agent_row.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label for="staff-username">Username</label>
@@ -39,5 +63,16 @@
       <button class="primary">Add staff member</button>
     </form>
   </section>
+
+  {% if is_owner and billing_enabled %}
+  <section class="panel card">
+    <h2>Billing</h2>
+    <p>Update your payment method, download invoices, or cancel at the end of the paid month in the billing portal.</p>
+    <form method="post" action="{{ url_for('billing_portal', slug=agent_row.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="primary">Open billing portal</button>
+    </form>
+  </section>
+  {% endif %}
 </article>
 {% endblock %}

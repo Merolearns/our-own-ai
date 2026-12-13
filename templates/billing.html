@@ -5,11 +5,11 @@
 {% if billing_enabled %}
 <p class="lede">Subscription state mirrored from Stripe. A published agent serves only while its business is entitled; past-due businesses keep serving through the grace window, then pause with data kept.</p>
 {% else %}
-<p class="lede">Billing is off. No business is charged and every published agent serves, exactly as before billing existed. This panel is read-only: it shows what each business's subscription state would mean once billing is turned on.</p>
+<p class="lede">Billing is off. No business is charged and every published agent serves, exactly as before billing existed. This panel shows what each business's subscription state would mean once billing is turned on; checkout links stay disabled until billing, the Stripe key, and plan prices are configured.</p>
 {% endif %}
 {% if tenants %}
 <div class="table-wrap"><table>
-  <thead><tr><th>Business</th><th>Agent</th><th>Plan</th><th>Status</th><th>Paid through</th><th>Serving</th></tr></thead>
+  <thead><tr><th>Business</th><th>Agent</th><th>Plan</th><th>Status</th><th>Paid through</th><th>Serving</th>{% if is_platform_staff %}<th>Checkout link</th>{% endif %}</tr></thead>
   <tbody>
   {% for tenant in tenants %}
     {% set sub = tenant.subscription %}
@@ -20,6 +20,20 @@
       <td>{% if sub %}<span class="tag {{ 'ok' if sub.status in ('active', 'trialing') else 'warn' if sub.status == 'past_due' else 'bad' }}">{{ sub.status.replace("_", " ") }}</span>{% if sub.cancel_at_period_end %}<br><span class="muted">cancels at period end</span>{% endif %}{% if sub.flagged_for_review %}<br><span class="muted">flagged: {{ sub.flag_reason }}</span>{% endif %}{% else %}<span class="muted">no subscription</span>{% endif %}</td>
       <td class="nowrap">{% if sub and sub.current_period_end %}{{ sub.current_period_end[:10] }}{% else %}—{% endif %}</td>
       <td>{% if tenant.entitlement.entitled %}<span class="tag ok">serves</span>{% else %}<span class="tag bad">paused</span>{% endif %}<br><span class="muted">{{ tenant.entitlement.reason.replace("_", " ") }}{% if tenant.entitlement.grace_until %} until {{ tenant.entitlement.grace_until[:10] }}{% endif %}</span></td>
+      {% if is_platform_staff %}
+      <td>
+        <form method="post" action="{{ url_for('staff_billing_checkout', tenant_id=tenant.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <label for="plan-{{ tenant.id }}">Plan</label>
+          <select id="plan-{{ tenant.id }}" name="plan">
+            {% for plan, spec in plans.items() %}<option value="{{ plan }}"{% if not checkout_ready[plan] %} disabled{% endif %}>{{ spec.label }} ${{ spec.amount_cents // 100 }}/mo</option>{% endfor %}
+          </select>
+          <label for="setup-{{ tenant.id }}">Setup fee $ (optional)</label>
+          <input id="setup-{{ tenant.id }}" name="setup_fee" inputmode="decimal" placeholder="0.00">
+          <button class="primary"{% if not checkout_ready.support and not checkout_ready.lead %} disabled{% endif %}>Create checkout link</button>
+        </form>
+      </td>
+      {% endif %}
     </tr>
   {% endfor %}
   </tbody>
