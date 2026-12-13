@@ -20,7 +20,7 @@
   button.style.cssText =
     "position:fixed;right:16px;bottom:16px;z-index:2147483000;" +
     "padding:12px 18px;border:0;border-radius:999px;cursor:pointer;" +
-    "background:#1d2733;color:#fff;font:600 15px system-ui,sans-serif;" +
+    "background:#8F001A;color:#fff;font:600 15px system-ui,sans-serif;" +
     "box-shadow:0 4px 16px rgba(0,0,0,.25)";
 
   var frame = document.createElement("iframe");
@@ -30,7 +30,7 @@
   frame.style.cssText =
     "position:fixed;right:16px;bottom:76px;z-index:2147483000;" +
     "width:min(380px,calc(100vw - 32px));height:min(560px,calc(100vh - 110px));" +
-    "border:1px solid #d8dee6;border-radius:12px;background:#fff;" +
+    "border:1px solid #E3BE8F;border-radius:12px;background:#fff;" +
     "box-shadow:0 8px 32px rgba(0,0,0,.25);display:none";
 
   var open = false;
