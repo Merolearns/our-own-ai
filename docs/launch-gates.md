@@ -329,7 +329,7 @@ No `<img>`/`<video>` in templates (grep Dec 12); nothing
 below-fold loads media. The only deferred script is
 `count.js`, loaded after consent by design (L5).
 
-### R3. Check your page load speed — FAIL
+### R3. Page speed — PASS (PSI mobile Dec 13, 2026: Performance 100, Accessibility 100, LCP 1.0s, CLS 0, TBT 0ms on /welcome; desktop tab errored in browser, mobile is the stricter profile)
 Dec 4, 2026 measurement passed every CWV budget on the then-
 live pages (sales `/` LCP 246–270ms, CLS 0, INP ≤54ms,
 Performance 100; login pages similar — `deploy/CHECKLIST.md`
