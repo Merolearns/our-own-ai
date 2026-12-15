@@ -649,6 +649,9 @@ def init_db(db_path) -> None:
         # answer from qualifying Q3 + staff follow-up cadence date.
         _ensure_column(conn, "leads", "decision_maker", "TEXT")
         _ensure_column(conn, "leads", "follow_up_due", "TEXT")
+        _ensure_column(conn, "leads", "consent_at", "TEXT")
+        _ensure_column(conn, "leads", "consent_source", "TEXT")
+        _ensure_column(conn, "leads", "opt_out_at", "TEXT")
         _ensure_column(conn, "guardrail_events", "agent_id", "TEXT")
         # Billing (docs/billing-design.md): the tenant's Stripe
         # customer, unique when present. Additive; NULL for every
@@ -1708,8 +1711,9 @@ def create_lead(db_path, lead) -> int:
             "INSERT INTO leads (agent_id, user_id, session_id, business_type, city,"
             " has_website, goal, timeline, contact_name, phone, email, score,"
             " score_band, score_reasons_json, matched_demo_json,"
-            " decision_maker, follow_up_due, status, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+            " decision_maker, follow_up_due, consent_at, consent_source," 
+            " status, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
             " 'new', ?, ?)",
             (
                 lead.get("agent_id", "sales"),
@@ -1732,12 +1736,21 @@ def create_lead(db_path, lead) -> int:
                 decision_maker,
                 follow_up_due,
                 now,
+                lead.get("consent_source") or "inbound_chat",
+                now,
                 now,
             ),
         )
         lead_id = cur.lastrowid
     _notify_mail(db_path, "lead", lead_id)
     return lead_id
+
+
+def opt_out_lead(db_path, lead_id):
+    """TCPA: record opt-out; opted-out leads must never be contacted."""
+    with _connect(db_path) as conn:
+        conn.execute("UPDATE leads SET opt_out_at = ?, updated_at = ? WHERE id = ?",
+                     (_utc_now(), _utc_now(), lead_id))
 
 
 def get_lead(db_path, lead_id):
