@@ -20,7 +20,7 @@
     <div class="actions">
       <form method="post" action="{{ url_for('set_lead_follow_up', lead_id=lead.id) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <label>Follow-up due <input type="date" name="follow_up_due" value="{{ lead.follow_up_due or '' }}"></label>
+        <label>Follow-up due <input type="date" name="follow_up_due" aria-label="Follow-up due date" value="{{ lead.follow_up_due or '' }}"></label>
         <button class="quiet">Reschedule</button>
       </form>
       {% for status in statuses %}
