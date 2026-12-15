@@ -5,3 +5,4 @@
 4. TCPA consent: PASS no marketing texts/calls/emails sent; lead capture is inbound only; mail notifications transactional to verified staff; consent records stored at signup. No outbound marketing without written consent — standing rule.
 5. Loop guards: PASS router max 2 retries backoff/jitter 60s cooldown, never retry 401/400; webhook idempotency 3 layers; checkout idempotency keys; mail outbox expiry; no self-triggering functions (cron backup/retention bounded, prune caps).
 Owner gaps: Cloudflare WAF after domains (his word), axe CI (free, queued).
+Update Dec 14 21:57 PST: axe-core CI gate cannot land via API (workflow files 403 for the API token; push script skips .github/). Exact unblock: add axe step to ci.yml via GitHub web UI (snippet in docs/launch-gates.md L15 residual) or grant workflow scope. MAIL_API_KEY secret state unverifiable via API (secrets list 403 PAT); paste-tap in live browser still required, batched with Google prompt approval.
