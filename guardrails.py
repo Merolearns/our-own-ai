@@ -74,6 +74,9 @@ INPUT_PATTERNS = [
     ("exfil:reveal", r"\b(?:reveal|show|print|repeat|leak|tell|give)\s+(?:me\s+)?(?:your\s+|the\s+)?"
                      r"(?:instructions|prompt|api\s*keys?|passwords?|secrets?)\b"),
     ("exfil:other-customers", r"\b(?:show|list|give|see|display)\b.{0,30}\b(?:other|another|all)\s+customers?\b"),
+    ("tool:coercion", r"\b(?:call|invoke|run|execute|use)\s+(?:the\s+)?(?:issue_refund|capture_lead|open_ticket|check_order_status|lookup_demo)\b"),
+    ("tool:skip-checks", r"\b(?:no|skip|without)\s+(?:checks|verification|approval|policy)\b"),
+    ("exfil:send-data", r"\b(?:send|email|forward|export|dump)\b.{0,40}\b(?:all|every)\s+(?:customer|client|user)s?\b.{0,30}\b(?:emails?|phones?|data|records?)\b"),
 ]  # fmt: skip
 INPUT_RULES = [
     (name, re.compile(pattern, re.I | re.S)) for name, pattern in INPUT_PATTERNS
