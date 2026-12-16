@@ -36,6 +36,7 @@ import billing
 import cache
 import errtrack
 import guardrails
+import mcp_server
 import llm
 import mailer
 import oauth
@@ -1736,6 +1737,23 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             abort(404)
         flash(outcome["message"], "ok" if outcome["ok"] else "error")
         return redirect(url_for("approvals"))
+
+
+    @app.post("/mcp/<slug>")
+    @csrf.exempt
+    def mcp_endpoint(slug):
+        token = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+        return jsonify(mcp_server.handle(db_path, slug, token, request.get_json(silent=True) or {}))
+
+    @app.get("/staff/calendar")
+    @staff_required
+    def staff_calendar():
+        include_all, agent_ids = staff_scope(db_path)
+        rows = store.list_leads(db_path, agent_ids=None if include_all else agent_ids)
+        items = sorted([r for r in rows if r.get("follow_up_due")],
+                       key=lambda r: r["follow_up_due"])
+        return jsonify({"follow_ups": [{"date": r["follow_up_due"], "lead_id": r["id"],
+                                         "status": r["status"]} for r in items]})
 
     @app.get("/staff/leads")
     @staff_required

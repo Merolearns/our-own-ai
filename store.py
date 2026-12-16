@@ -1746,6 +1746,20 @@ def create_lead(db_path, lead) -> int:
     return lead_id
 
 
+def create_mcp_token(db_path, slug, token_hash):
+    with _connect(db_path) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS mcp_tokens (slug TEXT, token_hash TEXT, created_at TEXT, revoked_at TEXT)")
+        conn.execute("INSERT INTO mcp_tokens VALUES (?, ?, ?, NULL)", (slug, token_hash, _utc_now()))
+
+
+def verify_mcp_token(db_path, slug, token_hash):
+    with _connect(db_path) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS mcp_tokens (slug TEXT, token_hash TEXT, created_at TEXT, revoked_at TEXT)")
+        row = conn.execute("SELECT 1 FROM mcp_tokens WHERE slug=? AND token_hash=? AND revoked_at IS NULL",
+                           (slug, token_hash)).fetchone()
+        return bool(row)
+
+
 def opt_out_lead(db_path, lead_id):
     """TCPA: record opt-out; opted-out leads must never be contacted."""
     with _connect(db_path) as conn:
