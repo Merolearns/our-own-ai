@@ -251,3 +251,19 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--button); }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
   button:active, .primary:active, .cta:active { transform: none; }
 }
+
+/* Transitions kit Dec 15 2026 (velocity tilt rejected) */
+.skeleton{position:relative;overflow:hidden;background:var(--surface);border-radius:8px;min-height:1em}
+.skeleton::after{content:"";position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,rgba(255,231,234,.14),transparent);animation:skeleton-sweep 1.2s infinite}
+@keyframes skeleton-sweep{to{transform:translateX(100%)}}
+button[aria-busy="true"],.primary[aria-busy="true"],.cta[aria-busy="true"]{position:relative;pointer-events:none;opacity:.85}
+button[aria-busy="true"]::after,.primary[aria-busy="true"]::after,.cta[aria-busy="true"]::after{content:"";position:absolute;left:0;bottom:0;height:3px;width:40%;background:var(--secondary);animation:btn-progress 1s ease-in-out infinite alternate}
+@keyframes btn-progress{from{transform:translateX(0)}to{transform:translateX(150%)}}
+.menu{transform-origin:top left;transition:opacity 160ms ease,transform 160ms ease}
+.menu[hidden]{display:none}
+.hold-confirm{position:relative;overflow:hidden}
+.hold-confirm::before{content:"";position:absolute;inset:0;background:rgba(255,71,87,.35);transform:scaleX(0);transform-origin:left;transition:transform 900ms linear}
+.hold-confirm.holding::before{transform:scaleX(1)}
+.tabs{position:relative;display:flex;gap:4px}
+.tabs .tab-pill{position:absolute;top:0;bottom:0;border-radius:999px;background:var(--surface);transition:transform 220ms ease,width 220ms ease;z-index:0}
+.tabs>*{position:relative;z-index:1}
