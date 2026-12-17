@@ -14,9 +14,9 @@ DgfdSIZFRYR, Dec 4, 2026), as recorded in
 public API launch, or platform submission until both gates pass
 item by item with evidence.
 
-**Totals: 30 PASS / 3 FAIL / 4 OWNER-WORD of 37.**
-Legal: 18 PASS / 1 FAIL / 1 OWNER-WORD.
-Readiness: 12 PASS / 2 FAIL / 3 OWNER-WORD.
+**Totals: 33 PASS / 1 FAIL (R4 real phone) / 3 OWNER-WORD of 37 (re-scored Dec 17, 2026).**
+Legal: 19 PASS / 0 FAIL / 1 OWNER-WORD (export/delete + consent + a11y test closed).
+Readiness: 14 PASS / 1 FAIL (R4) / 2 OWNER-WORD (R3 PSI 100/100 Dec 13, R14 restore PASS).
 
 Update Dec 12, 2026 (free launch-gate fixes build, in repo,
 uncommitted at time of writing, live at next deploy): legal
@@ -518,3 +518,5 @@ pricing usage disclosure (L10 residual).
    `docs/scoopy-google-oauth.md`); code already deployed,
    button hidden until configured. Physically-his step, not
    spend.
+
+Re-score Dec 17, 2026: injection red-team 8/8, TCPA consent record, MCP token isolation, external uptime proof (browser probe ok:true x3). OAuth Scoopy still blocked on Google prompt (batched owner tap).
