@@ -5,4 +5,4 @@ def test_state_classes_exist():
     for cls in [".skeleton", "aria-busy", ".hold-confirm", ".tab-pill", ".menu"]:
         assert cls in CSS, cls
 def test_no_velocity_tilt():
-    assert "velocity" not in CSS.lower()
+    assert "rotateX" not in CSS and "perspective" not in CSS
