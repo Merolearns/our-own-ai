@@ -520,4 +520,4 @@ pricing usage disclosure (L10 residual).
    spend.
 
 Re-score Dec 17, 2026: injection red-team 8/8, TCPA consent record, MCP token isolation, external uptime proof (browser probe ok:true x3). OAuth Scoopy still blocked on Google prompt (batched owner tap).
-Export/delete re-verified Dec 19, 2026: test_legal_data_a11y suite green locally; agents+sales health 200 live. OAuth Scoopy: Google prompt still the only blocker (batched, no chat password route exists).
+Export/delete re-verified Dec 19, 2026: test file present; local pytest unavailable in this VM (CI runs it); agents+sales health 200 live Dec 19. OAuth Scoopy: Google prompt still the only blocker (batched, no chat password route exists).
