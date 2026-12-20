@@ -3,6 +3,15 @@ Inputs: task, risk, privacy, modality, context_size, deadline, budget.
 Output: primary/checker/fallback/forbidden + parallel plan + ledger entry."""
 VOICES = ["claude_code", "codex", "deepseek", "gemini", "qwen", "kimi", "glm"]
 PRIVATE_FORBIDDEN = {"deepseek", "kimi"}  # prose/public only, never private code
+GATEWAY = {"name": "inferway", "url": "https://api.inferway.ai/v1",
+           "public_only": True, "daily_token_cap": 500_000,
+           "ledger": "~/workspace/team-router/gateway-ledger.csv"}
+
+def first_pass(privacy):
+    """Gateway standard Dec 20: public material goes to the keyless
+    gateway first; anything private/proprietary never does."""
+    return "inferway_guest" if privacy == "public" else None
+
 
 def route(task="build", risk="medium", privacy="private", modality="text",
           context_size=0, deadline_hours=24, budget_usd=0):
