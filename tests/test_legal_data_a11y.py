@@ -128,12 +128,12 @@ def seed_tenant_rows(db, slug, tenant_id, marker):
 # Legal pages ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("path", ["/privacy", "/terms"])
-def test_legal_pages_sales_host_only(web, path):
+@pytest.mark.parametrize("path", ["/privacy", "/terms", "/refund", "/cookies"])
+def test_legal_pages_platform_hosts(web, path):
     client = web.test_client()
     assert client.get(path, headers={"Host": SALES_HOST}).status_code == 200
+    assert client.get(path, headers={"Host": AGENTS_HOST}).status_code == 200
     assert client.get(path, headers={"Host": SCOOPY_HOST}).status_code == 404
-    assert client.get(path, headers={"Host": AGENTS_HOST}).status_code == 404
 
 
 def test_privacy_content_truthful_and_complete(web):

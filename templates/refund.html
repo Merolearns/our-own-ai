@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Refund Policy{% endblock %}
+{% block meta %}<meta name="description" content="Refund and cancellation policy for Our Own AI by Merolearns Studio.">{% endblock %}
+{% block content %}
+<article class="marketing legal">
+  <nav class="marketing-nav" aria-label="Product">
+    {% if product_nav %}<a href="{{ url_for('welcome') }}">Overview</a>
+    <a href="{{ url_for('pricing') }}">Pricing</a>{% endif %}
+    <a href="{{ url_for('privacy') }}">Privacy</a>
+    <a href="{{ url_for('terms') }}">Terms</a>
+  </nav>
+  <header class="hero">
+    <p class="eyebrow">Our Own AI by Merolearns Studio</p>
+    <h1>Refund Policy</h1>
+    <p class="lede">Effective {{ legal_effective_date }}. This page restates the refund and cancellation terms in the <a href="{{ url_for('terms') }}#refunds">Terms</a>.</p>
+  </header>
+  <section aria-labelledby="refund-main">
+    <h2 id="refund-main">Plans, cancellation, and refunds</h2>
+    <p>Launch pricing is Support agent $79 per month and Lead agent $149 per month in USD. Final scope and price are confirmed on the intro call or in a written order before any payment. No card is taken on the pricing or signup page, and the Service does not currently take payments.</p>
+    <p>When paid plans open, they will be month-to-month unless a written agreement states otherwise. The Customer may cancel before the next renewal to stop future charges; cancellation takes effect at the end of the paid month and the agent may be paused after that date.</p>
+    <p>If we charge the wrong amount, charge after a timely cancellation, or cannot provide the paid agent for a material part of a paid month because of a Service failure within our control, contact us through the intro-call route and we will refund the affected charge or the unused portion of that month, as applicable. Except where law requires otherwise, fees for a month already provided are not refunded merely because the Customer stops using the agent, changes its mind, or does not receive a particular number of conversations, leads, bookings, or sales. Approved refunds go back to the original payment method where the payment provider allows it.</p>
+    <p>If a payment fails, we may pause the paid agent after notice and a reasonable chance to update payment details. Taxes, if any, will be stated before checkout or in the written order.</p>
+  </section>
+</article>
+{% endblock %}

@@ -4,8 +4,8 @@
 {% block content %}
 <article class="marketing legal">
   <nav class="marketing-nav" aria-label="Product">
-    <a href="{{ url_for('welcome') }}">Overview</a>
-    <a href="{{ url_for('pricing') }}">Pricing</a>
+    {% if product_nav %}<a href="{{ url_for('welcome') }}">Overview</a>
+    <a href="{{ url_for('pricing') }}">Pricing</a>{% endif %}
     <a href="{{ url_for('privacy') }}">Privacy</a>
   </nav>
   <header class="hero">

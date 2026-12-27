@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Cookie Policy{% endblock %}
+{% block meta %}<meta name="description" content="Cookie and analytics consent policy for Our Own AI by Merolearns Studio.">{% endblock %}
+{% block content %}
+<article class="marketing legal">
+  <nav class="marketing-nav" aria-label="Product">
+    {% if product_nav %}<a href="{{ url_for('welcome') }}">Overview</a>
+    <a href="{{ url_for('pricing') }}">Pricing</a>{% endif %}
+    <a href="{{ url_for('privacy') }}">Privacy</a>
+    <a href="{{ url_for('terms') }}">Terms</a>
+  </nav>
+  <header class="hero">
+    <p class="eyebrow">Our Own AI by Merolearns Studio</p>
+    <h1>Cookie Policy</h1>
+    <p class="lede">Effective {{ legal_effective_date }}. This page restates the cookie section of the <a href="{{ url_for('privacy') }}#cookies">Privacy Policy</a>.</p>
+  </header>
+  <section aria-labelledby="cookies-main">
+    <h2 id="cookies-main">Cookies and analytics consent</h2>
+    <p>We use cookies or similar browser storage for sign-in sessions, CSRF protection, chat sessions, and remembering an analytics choice for up to 180 days. The analytics script loads only after a visitor selects Allow in the consent banner. If a visitor selects No thanks, the analytics script is not loaded. Analytics paths may identify the agent or page namespace visited and are used to understand page use, not to sell personal information.</p>
+    <p>The embeddable widget runs in a frame served by this service and is designed not to read the host website's page content. Blocking cookies may prevent sign-in and some functions; anonymous widget chat is designed to work without relying on third-party cookies.</p>
+  </section>
+</article>
+{% endblock %}

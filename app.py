@@ -1223,7 +1223,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             "agent_key": resolve_agent(request.host, db_path),
             # Privacy/terms serve on the product (sales) host; only
             # link them where they resolve.
-            "legal_links": resolve_agent(request.host, db_path) == "sales",
+            "legal_links": resolve_agent(request.host, db_path) in ("sales", "parcelco"),
             "legal_effective_date": LEGAL_EFFECTIVE_DATE,
             "billing_enabled": billing.enabled(),
             "mail_enabled": mailer.enabled(),
@@ -1292,6 +1292,7 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
             agent_key="product",
             demo_label=None,
             intro_call_url=INTRO_CALL_URL,
+            product_nav=True,
         )
 
     @app.get("/welcome")
@@ -1306,13 +1307,37 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
     def done_for_you():
         return product_page("done_for_you.html")
 
+    def legal_page(template):
+        # Product legal pages serve on the sales and agents (platform)
+        # hosts; tenant business hosts (Scoopy) keep their own identity
+        # and 404 here. Content is the platform's own legal text.
+        if resolve_agent(request.host, db_path) not in ("sales", "parcelco"):
+            abort(404)
+        return render_template(
+            template,
+            brand=PRODUCT_BRAND,
+            agent_key="product",
+            demo_label=None,
+            intro_call_url=INTRO_CALL_URL,
+            legal_links=True,
+            product_nav=resolve_agent(request.host, db_path) == "sales",
+        )
+
     @app.get("/privacy")
     def privacy():
-        return product_page("privacy.html")
+        return legal_page("privacy.html")
 
     @app.get("/terms")
     def terms():
-        return product_page("terms.html")
+        return legal_page("terms.html")
+
+    @app.get("/refund")
+    def refund():
+        return legal_page("refund.html")
+
+    @app.get("/cookies")
+    def cookies():
+        return legal_page("cookies.html")
 
     @app.route("/register", methods=["GET", "POST"])
     def register():
