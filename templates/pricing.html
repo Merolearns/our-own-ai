@@ -4,9 +4,9 @@
 {% block content %}
 <article class="marketing">
   <nav class="marketing-nav" aria-label="Product">
-    <a href="{{ url_for('welcome') }}">Overview</a>
-    <a href="{{ url_for('done_for_you') }}">Done for you</a>
-    <a href="{{ url_for('chat') }}">Try the lead agent</a>
+    {% if product_nav %}<a href="{{ url_for('welcome') }}">Overview</a>
+    <a href="{{ url_for('done_for_you') }}">Done for you</a>{% endif %}
+    <a href="{{ url_for('chat') }}">Try the agent</a>
   </nav>
 
   <header class="hero">
@@ -47,7 +47,7 @@
     <h2 id="included-heading">How pricing stays honest</h2>
     <ul class="checklist">
       <li>Your conversation allowance is sized to your business and agreed in writing before launch. The agent pauses at its budget guard rather than surprising you with model bills.</li>
-      <li>Setup is done with you on the intro call: your facts, your guardrails, your preview answers. Prefer the full setup handled for you? See <a href="{{ url_for('done_for_you') }}">done-for-you setup</a>.</li>
+      <li>Setup is done with you on the intro call: your facts, your guardrails, your preview answers.{% if product_nav %} Prefer the full setup handled for you? See <a href="{{ url_for('done_for_you') }}">done-for-you setup</a>.{% endif %}</li>
       <li>Onboarding is owner-assisted and there is nothing to buy on this page. The call confirms fit, scope and final price first.</li>
     </ul>
   </section>

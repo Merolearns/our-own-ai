@@ -1301,7 +1301,11 @@ def create_app(db_path=None, client_factory=None, embedder=None, reranker=None,
 
     @app.get("/pricing")
     def pricing():
-        return product_page("pricing.html")
+        # Pricing serves on the sales and agents (platform) hosts like
+        # the legal pages; tenant business hosts keep their identity.
+        if resolve_agent(request.host, db_path) == "sales":
+            return product_page("pricing.html")
+        return legal_page("pricing.html")
 
     @app.get("/done-for-you")
     def done_for_you():

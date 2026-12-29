@@ -125,8 +125,17 @@ def test_marketing_pages_never_leak_personal_details(web):
 
 def test_marketing_pages_404_on_agent_hosts(web):
     for host in (AGENTS_HOST, SCOOPY_HOST):
-        for path in ("/welcome", "/pricing", "/done-for-you"):
+        for path in ("/welcome", "/done-for-you"):
             assert get(web, path, host=host).status_code == 404
+    assert get(web, "/pricing", host=SCOOPY_HOST).status_code == 404
+
+
+def test_pricing_serves_on_agents_host(web):
+    response = get(web, "/pricing", host=AGENTS_HOST)
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert "Support agent" in body and "$79" in body
+    assert "Lead agent" in body and "$149" in body
 
 
 def test_sales_root_stays_anonymous_chat(web):
